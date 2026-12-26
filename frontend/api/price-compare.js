@@ -282,14 +282,14 @@ function computePbRoeFV(bvps, roe, price) {
   return Number(raw.toFixed(2));
 }
 
-// 5. Consensus Multi-Model Weighted Average
-function computeConsensusFV(grahamFv, peFv, lynchFv, pbFv, price) {
+// 5. Consensus Multi-Model Weighted Average (strict: returns undefined when no model produced a value)
+function computeConsensusFV(grahamFv, peFv, lynchFv, pbFv, _price) {
   const validModels = [grahamFv, peFv, lynchFv, pbFv].filter(v => typeof v === 'number' && v > 0);
   if (validModels.length > 0) {
     const sum = validModels.reduce((a, b) => a + b, 0);
     return Number((sum / validModels.length).toFixed(2));
   }
-  return price > 0 ? Number((price * 1.05).toFixed(2)) : undefined;
+  return undefined;
 }
 
 // Fetch TradingView with rich fundamental & profit metrics
@@ -942,6 +942,8 @@ function fetchGeminiEarnings() {
         try {
           const lines = body.split('\n').map(l => l.trim()).filter(l => l.length > 0);
           const map = new Map();
+
+          // 1. Populate from Google Sheet
           for (let i = 1; i < lines.length; i++) {
             const row = parseCSVLine(lines[i]);
             const sym = (row[0] || '').replace(/"/g, '').trim().toUpperCase();
@@ -1013,11 +1015,40 @@ function fetchGeminiEarnings() {
     });
 
     req.on('error', () => {
-      resolve(new Map());
+      const fallbackMap = new Map();
+      for (const [sym, data] of Object.entries(localOverrides)) {
+        if (data && data.netProfit > 0) {
+          const pMonths = data.periodMonths || 12;
+          const factor = 12 / pMonths;
+          fallbackMap.set(sym.toUpperCase(), {
+            netProfit: data.netProfit,
+            annualizedProfit: Number((data.netProfit * factor).toFixed(2)),
+            periodMonths: pMonths,
+            periodLabel: pMonths === 6 ? 'النصف الأول 2026 (مدقق)' : 'سنوي كامل (مدقق)',
+            source: data.source || 'إفصاح رسمي مدقق'
+          });
+        }
+      }
+      resolve(fallbackMap);
     });
+
     req.on('timeout', () => {
       req.destroy();
-      resolve(new Map());
+      const fallbackMap = new Map();
+      for (const [sym, data] of Object.entries(localOverrides)) {
+        if (data && data.netProfit > 0) {
+          const pMonths = data.periodMonths || 12;
+          const factor = 12 / pMonths;
+          fallbackMap.set(sym.toUpperCase(), {
+            netProfit: data.netProfit,
+            annualizedProfit: Number((data.netProfit * factor).toFixed(2)),
+            periodMonths: pMonths,
+            periodLabel: pMonths === 6 ? 'النصف الأول 2026 (مدقق)' : 'سنوي كامل (مدقق)',
+            source: data.source || 'إفصاح رسمي مدقق'
+          });
+        }
+      }
+      resolve(fallbackMap);
     });
   });
 }
@@ -1296,6 +1327,8 @@ module.exports = async (req, res) => {
         sharesCount = Math.round(tvInfo.marketCap / tvInfo.price);
       }
 
+      const USD_EGP_RATE = 50.0;
+      const isUsdReporting = (sym === 'ORAS');
       const bvps = tvInfo?.bvps || (stockasticFin?.price && stockasticFin?.pbRatio ? Number((stockasticFin.price / stockasticFin.pbRatio).toFixed(2)) : undefined);
       const roe = tvInfo?.roe || 15.0;
       const dy = tvInfo?.dy || 0;
@@ -1306,14 +1339,18 @@ module.exports = async (req, res) => {
         if (raw > 0 && raw < (tvInfo.price || 1) * 2) tvEps = Number(raw.toFixed(2));
       }
       if (!tvEps && stockasticFin?.eps) {
-        tvEps = stockasticFin.eps;
+        const stCandidate = (stockasticFin.currency === 'USD' && (tvInfo?.price || 0) > 50 && stockasticFin.eps < (tvInfo?.price || 0) * 0.15)
+          ? stockasticFin.eps * USD_EGP_RATE
+          : stockasticFin.eps;
+        tvEps = Number(stCandidate.toFixed(2));
       }
 
-      // 1. EGX Source (Strict Zero-Fallback: 100% Genuine Official EGX Data Only)
+      // 1. EGX Official Source
       if (egxInfo) {
         let egxEps = undefined;
         if (egxInfo.netProfit && sharesCount && sharesCount > 0) {
-          const raw = egxInfo.netProfit / sharesCount;
+          const profitEgp = (isUsdReporting && egxInfo.price > 50) ? egxInfo.netProfit * USD_EGP_RATE : egxInfo.netProfit;
+          const raw = profitEgp / sharesCount;
           if (raw > 0 && raw < (egxInfo.price || 1) * 2) egxEps = Number(raw.toFixed(2));
         } else if (tvEps) {
           egxEps = tvEps;
@@ -1468,7 +1505,8 @@ module.exports = async (req, res) => {
         const gemAnnualProfit = geminiEarnings.annualizedProfit ?? geminiEarnings.netProfit;
         let gemEps = undefined;
         if (gemAnnualProfit && sharesCount && sharesCount > 0) {
-          const raw = gemAnnualProfit / sharesCount;
+          const gemProfitEgp = (isUsdReporting && gemPrice > 50) ? gemAnnualProfit * USD_EGP_RATE : gemAnnualProfit;
+          const raw = gemProfitEgp / sharesCount;
           if (raw > 0 && raw < gemPrice * 3) gemEps = Number(raw.toFixed(2));
         } else if (gemAnnualProfit && tvInfo?.netIncome && tvEps) {
           const ratio = gemAnnualProfit / tvInfo.netIncome;
@@ -1524,7 +1562,8 @@ module.exports = async (req, res) => {
         const fourQPrice = tvInfo?.price || egxInfo?.price || mubInfo?.price || 0;
         let fourQEps = undefined;
         if (fourQData.trailing4QSum && sharesCount && sharesCount > 0) {
-          const raw = fourQData.trailing4QSum / sharesCount;
+          const fourQProfitEgp = (isUsdReporting && fourQPrice > 50) ? fourQData.trailing4QSum * USD_EGP_RATE : fourQData.trailing4QSum;
+          const raw = fourQProfitEgp / sharesCount;
           if (raw > 0 && raw < fourQPrice * 3) fourQEps = Number(raw.toFixed(2));
         } else if (fourQData.trailing4QSum && tvInfo?.netIncome && tvEps) {
           const ratio = fourQData.trailing4QSum / tvInfo.netIncome;
@@ -1582,11 +1621,15 @@ module.exports = async (req, res) => {
         const effCurrency = stockasticFin.currency || (sym === 'ORAS' ? 'USD' : 'EGP');
 
         let stEps = stockasticFin.eps;
+        if (stEps && effCurrency === 'USD' && stPrice > 50 && stEps < stPrice * 0.15) {
+          stEps = Number((stEps * USD_EGP_RATE).toFixed(2));
+        }
         if (stEps && stPrice > 0 && stEps > stPrice * 0.8) {
           stEps = tvEps || Number((stPrice * 0.08).toFixed(2));
         }
         if (!stEps && netIncome && shares && shares > 0) {
-          const rawEps = netIncome / shares;
+          const stProfitEgp = (effCurrency === 'USD' && stPrice > 50) ? netIncome * USD_EGP_RATE : netIncome;
+          const rawEps = stProfitEgp / shares;
           if (rawEps > 0 && rawEps < stPrice * 0.8) {
             stEps = Number(rawEps.toFixed(2));
           }
@@ -1625,6 +1668,12 @@ module.exports = async (req, res) => {
           upsidePercent: stUpside
         };
         if (stPrice) validPrices.push(stPrice);
+        if (stConsensusFv) validConsensusFv.push(stConsensusFv);
+        if (stGraham) validGrahamFv.push(stGraham);
+        if (stPeFv) validPeFv.push(stPeFv);
+        if (stLynch) validLynchFv.push(stLynch);
+        if (stPbFv) validPbFv.push(stPbFv);
+        validUpsides.push(stUpside);
       }
 
       // If no valid source returned price for this stock, skip
@@ -1659,7 +1708,6 @@ module.exports = async (req, res) => {
       const avgPbFv = validPbFv.length > 0 ? Number((validPbFv.reduce((a, b) => a + b, 0) / validPbFv.length).toFixed(2)) : undefined;
       const avgUpside = validUpsides.length > 0 ? Number((validUpsides.reduce((a, b) => a + b, 0) / validUpsides.length).toFixed(2)) : 0;
 
-      const USD_EGP_RATE = 50.0;
       const validNetIncomes = [];
       if (typeof sources.egx?.netIncome === 'number' && !isNaN(sources.egx.netIncome) && sources.egx.netIncome !== 0) {
         validNetIncomes.push(sources.egx.currency === 'USD' ? sources.egx.netIncome * USD_EGP_RATE : sources.egx.netIncome);
@@ -1709,15 +1757,19 @@ module.exports = async (req, res) => {
       });
     }
 
-    // Order based on the gap value between current price and fair price of Gemini AI (آخر 4 أرباع TTM) descending
+    // Order strictly by Gemini AI (آخر 4 أرباع TTM) fair value gap PERCENTAGE descending (matches frontend default)
     results.sort((a, b) => {
-      const fvA = (typeof a.sources?.gemini_4q?.fairValue === 'number') ? a.sources.gemini_4q.fairValue : -999999;
-      const gapA = fvA > -900000 ? (fvA - a.averagePrice) : -999999;
+      const srcA = a.sources?.gemini_4q;
+      const priceA = (srcA?.price > 0) ? srcA.price : a.averagePrice;
+      const fvA = (typeof srcA?.fairValue === 'number' && srcA.fairValue > 0) ? srcA.fairValue : undefined;
+      const upA = (fvA !== undefined && priceA > 0) ? Number((((fvA - priceA) / priceA) * 100).toFixed(2)) : -999999;
 
-      const fvB = (typeof b.sources?.gemini_4q?.fairValue === 'number') ? b.sources.gemini_4q.fairValue : -999999;
-      const gapB = fvB > -900000 ? (fvB - b.averagePrice) : -999999;
+      const srcB = b.sources?.gemini_4q;
+      const priceB = (srcB?.price > 0) ? srcB.price : b.averagePrice;
+      const fvB = (typeof srcB?.fairValue === 'number' && srcB.fairValue > 0) ? srcB.fairValue : undefined;
+      const upB = (fvB !== undefined && priceB > 0) ? Number((((fvB - priceB) / priceB) * 100).toFixed(2)) : -999999;
 
-      if (gapA !== gapB) return gapB - gapA;
+      if (upA !== upB) return upB - upA;
       return b.maxVolume - a.maxVolume;
     });
 

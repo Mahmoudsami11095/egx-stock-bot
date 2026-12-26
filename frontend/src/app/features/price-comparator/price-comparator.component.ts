@@ -988,7 +988,7 @@ export class PriceComparatorComponent implements OnInit {
   public getGemini4QGap(stock: PriceComparisonResult, metric?: ComparatorMetricType): number {
     const m = metric || this.selectedMetric();
     const src = stock.sources['gemini_4q'];
-    const price = stock.averagePrice;
+    const price = (src?.price && src.price > 0) ? src.price : stock.averagePrice;
     if (!src || !price || price <= 0) return -999999;
 
     let fv: number | undefined;
@@ -1008,7 +1008,7 @@ export class PriceComparatorComponent implements OnInit {
   public getGemini4QUpside(stock: PriceComparisonResult, metric?: ComparatorMetricType): number {
     const m = metric || this.selectedMetric();
     const src = stock.sources['gemini_4q'];
-    const price = stock.averagePrice;
+    const price = (src?.price && src.price > 0) ? src.price : stock.averagePrice;
     if (!src || !price || price <= 0) return -999999;
 
     let fv: number | undefined;
@@ -1045,6 +1045,7 @@ export class PriceComparatorComponent implements OnInit {
       stockastic: 'منصة ستوكاستك Stockastic LTM',
       mubasher: 'مباشر مصر Mubasher',
       gemini: 'الذكاء الاصطناعي Gemini AI (مدقق)',
+      gemini_4q: 'الذكاء الاصطناعي Gemini AI (آخر 4 أرباع TTM)',
       investing: 'Investing.com Live',
       yahoo: 'Yahoo Finance'
     };
@@ -1058,6 +1059,7 @@ export class PriceComparatorComponent implements OnInit {
       stockastic: '⚡',
       mubasher: '📊',
       gemini: '🤖',
+      gemini_4q: '🧠',
       investing: '📈',
       yahoo: '💹'
     };
@@ -1079,7 +1081,7 @@ export class PriceComparatorComponent implements OnInit {
     const headers = [
       'Symbol', 'Name (AR)', 'Name (EN)', 'Sector',
       `EGX (${metricLabel})`, `TradingView (${metricLabel})`, `Mubasher (${metricLabel})`,
-      `Investing (${metricLabel})`, `Yahoo (${metricLabel})`,
+      `Gemini Audited (${metricLabel})`, `Gemini 4Q TTM (${metricLabel})`, `Stockastic LTM (${metricLabel})`,
       `Consensus (${metricLabel})`, 'Price Spread %', 'Volume'
     ];
 
@@ -1091,8 +1093,9 @@ export class PriceComparatorComponent implements OnInit {
       this.formatSourceMetric(s.sources['egx'], metric),
       this.formatSourceMetric(s.sources['tradingview'], metric),
       this.formatSourceMetric(s.sources['mubasher'], metric),
-      this.formatSourceMetric(s.sources['investing'], metric),
-      this.formatSourceMetric(s.sources['yahoo'], metric),
+      this.formatSourceMetric(s.sources['gemini'], metric),
+      this.formatSourceMetric(s.sources['gemini_4q'], metric),
+      this.formatSourceMetric(s.sources['stockastic'], metric),
       this.formatStockConsensus(s, metric),
       s.priceSpreadPercent,
       s.maxVolume
