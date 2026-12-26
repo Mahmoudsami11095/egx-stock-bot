@@ -179,7 +179,7 @@ type ActiveTab = 'SIGNALS' | 'OPEN_TRADES' | 'CLOSED_TRADES';
 
         <!-- ===== BUY SECTION ===== -->
         <div *ngIf="activeFilter() === 'ALL' || activeFilter() === 'BUY'" class="space-y-4">
-          <h3 class="text-lg font-black text-white flex items-center gap-2">
+          <h3 class="text-lg font-black text-white flex flex-wrap items-center gap-2">
             <span class="w-3 h-3 rounded-full bg-emeraldAccent"></span>
             ↑ 🟢 أفضل أسهم للمضاربة الشراء داخل الجلسة
             <span class="text-xs text-gray-400 font-normal">({{ filteredBuys().length }} سهم)</span>
@@ -258,7 +258,7 @@ type ActiveTab = 'SIGNALS' | 'OPEN_TRADES' | 'CLOSED_TRADES';
 
         <!-- ===== SELL SECTION ===== -->
         <div *ngIf="activeFilter() === 'ALL' || activeFilter() === 'SELL'" class="space-y-4">
-          <h3 class="text-lg font-black text-white flex items-center gap-2">
+          <h3 class="text-lg font-black text-white flex flex-wrap items-center gap-2">
             <span class="w-3 h-3 rounded-full bg-roseAccent"></span>
             🔴 أسهم للمضاربة البيع / تجنب داخل الجلسة
             <span class="text-xs text-gray-400 font-normal">({{ filteredSells().length }} سهم)</span>
@@ -335,7 +335,7 @@ type ActiveTab = 'SIGNALS' | 'OPEN_TRADES' | 'CLOSED_TRADES';
 
         <!-- ===== NEUTRAL SECTION (only shown when filter is ALL) ===== -->
         <div *ngIf="activeFilter() === 'ALL' && filteredNeutral().length > 0" class="space-y-4">
-          <h3 class="text-lg font-black text-white flex items-center gap-2">
+          <h3 class="text-lg font-black text-white flex flex-wrap items-center gap-2">
             <span class="w-3 h-3 rounded-full bg-amberAccent"></span>
             🟡 أسهم محايدة — انتظر تكون الزخم
             <span class="text-xs text-gray-400 font-normal">({{ filteredNeutral().length }} سهم)</span>
@@ -383,16 +383,21 @@ type ActiveTab = 'SIGNALS' | 'OPEN_TRADES' | 'CLOSED_TRADES';
 
       <!-- ===== TAB 2: OPEN TRADES ACTIVE TRACKING ===== -->
       <div *ngIf="activeTab() === 'OPEN_TRADES'" class="space-y-4">
-        <h3 class="text-lg font-black text-white flex items-center gap-2">
-          <span class="w-3 h-3 rounded-full bg-emerald-500 animate-pulse"></span>
+        <h3 class="text-lg font-black text-white flex flex-wrap items-center gap-2">
+          <span [class]="isEgxMarketOpenNow() ? 'bg-emerald-500 animate-pulse' : 'bg-amber-400'" class="w-3 h-3 rounded-full shrink-0"></span>
           💼 الصفقات المفتوحة حالياً تحت المتابعة والتحقق اللحظي
           <span class="text-xs text-gray-400 font-normal">({{ apiService.openTrades().length }} صفقة نشطة)</span>
+          <span [class]="isEgxMarketOpenNow() ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' : 'bg-amber-500/15 text-amber-300 border-amber-500/30'"
+                class="text-[11px] font-bold px-2.5 py-0.5 rounded-full border mr-auto">
+            {{ isEgxMarketOpenNow() ? '🟢 الجلسة نشطة (10:00–14:30 القاهرة)' : '⏸️ السوق مغلق حالياً — يفتح الأحد–الخميس 10:00 ص القاهرة' }}
+          </span>
         </h3>
 
         <div *ngIf="apiService.openTrades().length === 0" class="glass-card p-12 rounded-3xl text-center text-sm text-gray-400">
           <div class="text-4xl mb-3">💼</div>
           <p class="font-bold text-white text-base mb-1">لا توجد صفقات مفتوحة حالياً</p>
-          <p class="text-xs text-gray-400">يقوم البوت بفتح صفقات جديدة تلقائياً فور رصد إشارة شراء فنية قوية داخل الجلسة.</p>
+          <p *ngIf="isEgxMarketOpenNow()" class="text-xs text-gray-400">يقوم البوت بفتح صفقات جديدة تلقائياً فور رصد إشارة شراء فنية قوية داخل الجلسة.</p>
+          <p *ngIf="!isEgxMarketOpenNow()" class="text-xs text-amber-300/90">السوق المصري مغلق حالياً — يتم تعليق فتح الصفقات اللحظية خارج أوقات التداول (الأحد–الخميس 10:00 ص حتى 2:30 م بتوقيت القاهرة) لتجنب الإشارات الوهمية، وتُغلق الصفقات السابقة تلقائياً عند نهاية الجلسة.</p>
         </div>
 
         <div *ngIf="apiService.openTrades().length > 0" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
@@ -464,7 +469,7 @@ type ActiveTab = 'SIGNALS' | 'OPEN_TRADES' | 'CLOSED_TRADES';
 
       <!-- ===== TAB 3: CLOSED TRADES HISTORICAL ARCHIVE ===== -->
       <div *ngIf="activeTab() === 'CLOSED_TRADES'" class="space-y-4">
-        <h3 class="text-lg font-black text-white flex items-center gap-2">
+        <h3 class="text-lg font-black text-white flex flex-wrap items-center gap-2">
           <span class="w-3 h-3 rounded-full bg-gray-500"></span>
           📁 أرشيف وسجل صفقات المضاربة المنتهية والمغلقة
           <span class="text-xs text-gray-400 font-normal">({{ apiService.closedTrades().length }} صفقة مغلقة)</span>
@@ -473,7 +478,7 @@ type ActiveTab = 'SIGNALS' | 'OPEN_TRADES' | 'CLOSED_TRADES';
         <div *ngIf="apiService.closedTrades().length === 0" class="glass-card p-12 rounded-3xl text-center text-sm text-gray-400">
           <div class="text-4xl mb-3">📁</div>
           <p class="font-bold text-white text-base mb-1">لا توجد صفقات منتهية في الأرشيف</p>
-          <p class="text-xs text-gray-400">سيتم حفظ تاريخ الصفقات هنا فور تفعيل وقف الخسارة أو تحقيق الأهداف.</p>
+          <p class="text-xs text-gray-400">سيتم حفظ تاريخ الصفقات هنا تلقائياً فور تحقيق الأهداف أو تفعيل وقف الخسارة أو الإغلاق التلقائي بنهاية الجلسة (14:30 القاهرة).</p>
         </div>
 
         <div *ngIf="apiService.closedTrades().length > 0" class="overflow-x-auto glass-card rounded-2xl border border-darkBorder/60">
@@ -517,8 +522,8 @@ type ActiveTab = 'SIGNALS' | 'OPEN_TRADES' | 'CLOSED_TRADES';
 
       <!-- Disclaimer -->
       <div class="glass-card p-4 rounded-2xl text-xs text-gray-400 border border-amber-500/20 bg-amber-500/5 flex items-start gap-3">
-        <i class="pi pi-exclamation-triangle text-amberAccent text-lg mt-0.5"></i>
-        <div class="space-y-1">
+        <i class="pi pi-exclamation-triangle text-amberAccent text-lg mt-0.5 shrink-0"></i>
+        <div class="space-y-1 min-w-0 flex-1 break-words">
           <p class="font-bold text-amber-300">⚠️ تحذير هام — المضاربة اليومية عالية المخاطر</p>
           <p>توصيات المضاربة داخل الجلسة (Intraday/Scalping) مبنية على تحليل فني آلي لحظي. المضاربة اليومية تتطلب خبرة متقدمة وإدارة مخاطر صارمة. التزم بوقف الخسارة ولا تبيت بمراكز المضاربة. هذه ليست نصيحة مالية — استشر مستشارك المالي المعتمد.</p>
         </div>
@@ -713,6 +718,29 @@ export class IntradayTradingComponent {
       case 'SELL': return 'bg-rose-500/15 text-rose-300 border-rose-500/20';
       case 'STRONG_SELL': return 'bg-rose-500/25 text-rose-200 border-rose-500/40';
       default: return 'bg-amber-500/15 text-amber-300 border-amber-500/20';
+    }
+  }
+
+  isEgxMarketOpenNow(): boolean {
+    try {
+      const formatter = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Africa/Cairo',
+        weekday: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      });
+      const parts = formatter.formatToParts(new Date());
+      const get = (t: string) => parts.find(p => p.type === t)?.value || '';
+      const weekday = get('weekday');
+      if (!['Sun', 'Mon', 'Tue', 'Wed', 'Thu'].includes(weekday)) return false;
+      const rawHour = Number(get('hour'));
+      const hour = rawHour === 24 ? 0 : rawHour;
+      const minute = Number(get('minute'));
+      const mins = hour * 60 + minute;
+      return mins >= 10 * 60 && mins <= 14 * 60 + 35;
+    } catch {
+      return false;
     }
   }
 }
