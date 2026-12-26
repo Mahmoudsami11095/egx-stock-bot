@@ -193,9 +193,25 @@ import { StockAnalysisResult, SignalType } from '../../core/models/stock.model';
 
               <!-- Signal Badge -->
               <td>
-                <span [class]="getSignalBadgeClass(stock.signalType)" class="px-2.5 py-1 rounded-full text-xs font-bold shadow-sm">
-                  {{ getSignalLabel(stock.signalType) }}
-                </span>
+                <div class="flex flex-col items-start gap-1">
+                  <div class="flex items-center gap-1">
+                    <span [class]="getSignalBadgeClass(stock.signalType)" class="px-2.5 py-1 rounded-full text-xs font-bold shadow-sm">
+                      {{ getSignalLabel(stock.signalType) }}
+                    </span>
+                    <span *ngIf="stock.activeVetoes && stock.activeVetoes.length > 0"
+                          [title]="'ضوابط مخاطر مفعلة: ' + stock.activeVetoes.join(', ')"
+                          class="text-xs px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300">
+                      🛡️
+                    </span>
+                  </div>
+                  <div class="flex items-center gap-1.5 text-[10px] text-gray-400 font-semibold pr-1">
+                    <span>{{ stock.signalScore > 0 ? '+' : '' }}{{ stock.signalScore }}/100</span>
+                    <span *ngIf="stock.signalConfidence"
+                          [class]="stock.signalConfidence === 'HIGH' ? 'bg-emerald-400' : (stock.signalConfidence === 'MEDIUM' ? 'bg-amber-400' : 'bg-gray-400')"
+                          [title]="'الثقة: ' + stock.signalConfidence + (stock.dataCompletenessPercent !== undefined ? ' (' + stock.dataCompletenessPercent + '%)' : '')"
+                          class="inline-block w-1.5 h-1.5 rounded-full"></span>
+                  </div>
+                </div>
               </td>
 
               <!-- Intraday Signal Badge -->
@@ -238,7 +254,7 @@ import { StockAnalysisResult, SignalType } from '../../core/models/stock.model';
 
           <ng-template pTemplate="emptymessage">
             <tr>
-              <td colspan="9" class="text-center py-8 text-gray-400 text-sm">
+              <td colspan="10" class="text-center py-8 text-gray-400 text-sm">
                 لم يتم العثور على أسهم تطابق نتائج البحث.
               </td>
             </tr>
@@ -325,6 +341,7 @@ export class StockScreenerComponent {
       case 'STRONG_BUY': return '🚀 شراء قوي';
       case 'BUY': return '🟢 شراء';
       case 'NEUTRAL': return '🟡 محايد';
+      case 'TRIM': return '🟠 تخفيف جزئي';
       case 'SELL': return '🔴 بيع';
       case 'STRONG_SELL': return '🚨 بيع قوي';
     }
@@ -335,6 +352,7 @@ export class StockScreenerComponent {
       case 'STRONG_BUY': return 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30';
       case 'BUY': return 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/20';
       case 'NEUTRAL': return 'bg-amber-500/15 text-amber-300 border border-amber-500/20';
+      case 'TRIM': return 'bg-orange-500/15 text-orange-300 border border-orange-500/25';
       case 'SELL': return 'bg-rose-500/15 text-rose-300 border border-rose-500/20';
       case 'STRONG_SELL': return 'bg-rose-500/25 text-rose-200 border border-rose-500/40';
     }
@@ -345,6 +363,7 @@ export class StockScreenerComponent {
       case 'STRONG_BUY': return '🚀 شراء قوي';
       case 'BUY': return '🟢 شراء';
       case 'NEUTRAL': return '🟡 محايد';
+      case 'TRIM': return '🟠 تخفيف جزئي';
       case 'SELL': return '🔴 بيع';
       case 'STRONG_SELL': return '🚨 بيع قوي';
       default: return '🟡 محايد';
@@ -356,6 +375,7 @@ export class StockScreenerComponent {
       case 'STRONG_BUY': return 'bg-orange-500/20 text-orange-300 border border-orange-500/30';
       case 'BUY': return 'bg-orange-500/15 text-orange-400 border border-orange-500/20';
       case 'NEUTRAL': return 'bg-amber-500/15 text-amber-300 border border-amber-500/20';
+      case 'TRIM': return 'bg-orange-500/15 text-orange-300 border border-orange-500/25';
       case 'SELL': return 'bg-rose-500/15 text-rose-300 border border-rose-500/20';
       case 'STRONG_SELL': return 'bg-rose-500/25 text-rose-200 border border-rose-500/40';
       default: return 'bg-amber-500/15 text-amber-300 border border-amber-500/20';

@@ -13,6 +13,7 @@ import { StockAnalysisResult } from '../types/stock';
 import { IntradayTrackerService } from '../services/intradayTracker';
 import { EgxOfficialHarvesterService } from '../services/egxOfficialHarvester';
 import { StockasticHarvesterService } from '../services/stockasticHarvester';
+import { isEgxMarketOpen } from '../services/signals/egxCalendar';
 
 export class CronSchedulerService {
   private goldService = new GoldService();
@@ -60,16 +61,48 @@ export class CronSchedulerService {
     cron.schedule('0 3 * * 0', async () => {
       await this.stockasticHarvester.runHarvest();
     });
+
+    // 6. EOD Intraday Trade Auto-Close (Sun-Thu at 14:35 Africa/Cairo)
+    logger.info(`🏁 Scheduling EOD Intraday Auto-Close ('35 14 * * 0-4' Africa/Cairo)...`);
+    cron.schedule(
+      '35 14 * * 0-4',
+      async () => {
+        try {
+          if (this.intradayTracker.getOpenTrades().length === 0) return;
+          const watchlist = this.stateManager.getWatchlist();
+          const batchResults = await this.dataFetcher.getBatchQuoteAndIndicators(watchlist);
+          const priceMap = new Map<string, { price: number; nameAr?: string }>();
+          for (const r of batchResults) {
+            priceMap.set(r.stock.symbol.toUpperCase(), {
+              price: r.quote.currentPrice,
+              nameAr: r.quote.nameAr,
+            });
+          }
+          await this.intradayTracker.closeEndOfDayTrades(priceMap, this.telegramBot);
+        } catch (err) {
+          logger.error(`Error during EOD intraday auto-close: ${err}`);
+        }
+      },
+      { timezone: 'Africa/Cairo' }
+    );
   }
 
   public async sendDailySheetReport(): Promise<void> {
     logger.info('📊 Generating Daily Market Close Excel/CSV Sheet Report...');
     try {
-      const { regime } = await this.dataFetcher.detectMarketRegime();
+      const { regime, benchmarkContext } = await this.dataFetcher.detectMarketRegime();
       const watchlist = this.stateManager.getWatchlist();
       const batchResults = await this.dataFetcher.getBatchQuoteAndIndicators(watchlist);
       const analyses = batchResults.map((r) =>
-        this.signalDetector.analyzeStockWithIndicators(r.stock, r.quote, r.indicators, r.automatedFairValue, r.fairValueConfidence, regime)
+        this.signalDetector.analyzeStockWithIndicators(
+          r.stock,
+          r.quote,
+          r.indicators,
+          r.automatedFairValue,
+          r.fairValueConfidence,
+          regime,
+          benchmarkContext
+        )
       );
 
       analyses.sort((a, b) => b.fairValueUpsidePercent - a.fairValueUpsidePercent);
@@ -124,19 +157,42 @@ export class CronSchedulerService {
       logger.error(`Error scanning Gold: ${err}`);
     }
 
-    // 2. Batch Scan Stocks Watchlist (<1s)
+    // 2. Batch Scan Stocks Watchlist (<1s) — honor MARKET_HOURS_ONLY using Sun-Thu Cairo calendar
+    if (config.marketHoursOnly && !isEgxMarketOpen()) {
+      logger.info('⏸️ Skipping stock watchlist scan — EGX market is currently closed (Africa/Cairo).');
+      logger.info('✅ Market scan completed.');
+      return;
+    }
+
     try {
-      const { regime } = await this.dataFetcher.detectMarketRegime();
+      const { regime, benchmarkContext } = await this.dataFetcher.detectMarketRegime();
       const watchlist = this.stateManager.getWatchlist();
       const batchResults = await this.dataFetcher.getBatchQuoteAndIndicators(watchlist);
       const analyses: StockAnalysisResult[] = [];
 
       for (const r of batchResults) {
-        const analysis = this.signalDetector.analyzeStockWithIndicators(r.stock, r.quote, r.indicators, r.automatedFairValue, r.fairValueConfidence, regime);
+        const analysis = this.signalDetector.analyzeStockWithIndicators(
+          r.stock,
+          r.quote,
+          r.indicators,
+          r.automatedFairValue,
+          r.fairValueConfidence,
+          regime,
+          benchmarkContext
+        );
         analyses.push(analysis);
-        logger.info(`[Scan] ${r.stock.symbol}: ${r.quote.currentPrice} EGP | Fair Value: ${r.automatedFairValue} EGP | Signal: ${analysis.signalType} | Regime: ${regime}`);
+        logger.info(`[Scan] ${r.stock.symbol}: ${r.quote.currentPrice} EGP | FV: ${r.automatedFairValue} | Score: ${analysis.signalScore} (${analysis.signalType}) | Regime: ${regime}`);
 
-        if (this.stateManager.shouldSendAlert(r.stock.symbol, analysis.signalType, r.quote.currentPrice)) {
+        if (
+          this.stateManager.shouldSendAlert(
+            r.stock.symbol,
+            analysis.signalType,
+            r.quote.currentPrice,
+            analysis.signalScore,
+            analysis.signalId,
+            analysis.expiresAt
+          )
+        ) {
           logger.info(`🚨 New signal for ${r.stock.symbol}! Sending Telegram alert...`);
           await this.telegramBot.sendNotificationCard(analysis);
         }

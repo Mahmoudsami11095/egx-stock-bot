@@ -10,7 +10,9 @@
     "build": "npm run build:frontend && npm run build:backend",
     "start": "node dist/index.js",
     "test-fetch": "ts-node src/scripts/testFetch.ts",
-    "test-earnings-parser": "ts-node src/scripts/testAutomatedEarningsParser.ts"
+    "test-earnings-parser": "ts-node src/scripts/testAutomatedEarningsParser.ts",
+    "backtest": "ts-node src/scripts/runBacktest.ts",
+    "calibrate": "ts-node src/scripts/calibrateWeights.ts"
   },
   "keywords": [
     "egx",

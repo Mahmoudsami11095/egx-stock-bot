@@ -271,6 +271,7 @@ export class DashboardComponent {
       case 'STRONG_BUY': return '🚀 شراء قوي';
       case 'BUY': return '🟢 شراء';
       case 'NEUTRAL': return '🟡 محايد';
+      case 'TRIM': return '🟠 تخفيف جزئي';
       case 'SELL': return '🔴 بيع';
       case 'STRONG_SELL': return '🚨 بيع قوي';
       default: return '🟡 محايد';
@@ -282,6 +283,7 @@ export class DashboardComponent {
       case 'STRONG_BUY': return 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30';
       case 'BUY': return 'bg-emerald-500/15 text-emerald-400 border-emerald-500/20';
       case 'NEUTRAL': return 'bg-amber-500/15 text-amber-300 border-amber-500/20';
+      case 'TRIM': return 'bg-orange-500/15 text-orange-300 border-orange-500/25';
       case 'SELL': return 'bg-rose-500/15 text-rose-300 border-rose-500/20';
       case 'STRONG_SELL': return 'bg-rose-500/25 text-rose-200 border-rose-500/40';
       default: return 'bg-amber-500/15 text-amber-300 border-amber-500/20';

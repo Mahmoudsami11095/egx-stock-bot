@@ -1,0 +1,12 @@
+{
+  "date": "2026-12-26",
+  "source": "EGX Daily Investor Flows (Manual / Harvester Feed)",
+  "market": {
+    "institutionsNetEgp": 0,
+    "retailNetEgp": 0,
+    "foreignNetEgp": 0,
+    "arabNetEgp": 0,
+    "egyptianNetEgp": 0
+  },
+  "bySymbol": {}
+}

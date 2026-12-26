@@ -67,10 +67,19 @@ export function setupCommands(
   bot.command(['sheet', 'excel', 'csv'], async (ctx: Context) => {
     ctx.reply('📊 جاري تجهيز وتحديث شيت Excel و Google Sheets أونلاين...');
     try {
+      const { regime, benchmarkContext } = await dataFetcher.detectMarketRegime();
       const watchlist = stateManager.getWatchlist();
       const batchResults = await dataFetcher.getBatchQuoteAndIndicators(watchlist);
       const analyses = batchResults.map((r) =>
-        signalDetector.analyzeStockWithIndicators(r.stock, r.quote, r.indicators, r.automatedFairValue)
+        signalDetector.analyzeStockWithIndicators(
+          r.stock,
+          r.quote,
+          r.indicators,
+          r.automatedFairValue,
+          r.fairValueConfidence,
+          regime,
+          benchmarkContext
+        )
       );
 
       analyses.sort((a, b) => b.fairValueUpsidePercent - a.fairValueUpsidePercent);
@@ -110,7 +119,7 @@ export function setupCommands(
   bot.command('status', async (ctx: Context) => {
     ctx.reply('🔍 جاري فحص الأسعار اللحظية وتحديث شيت Google Sheets وشيت Excel المحدث...');
     try {
-      const { regime } = await dataFetcher.detectMarketRegime();
+      const { regime, benchmarkContext } = await dataFetcher.detectMarketRegime();
       const watchlist = stateManager.getWatchlist();
       const batchResults = await dataFetcher.getBatchQuoteAndIndicators(watchlist);
 
@@ -119,7 +128,15 @@ export function setupCommands(
       }
 
       const analyses = batchResults.map((r) =>
-        signalDetector.analyzeStockWithIndicators(r.stock, r.quote, r.indicators, r.automatedFairValue, r.fairValueConfidence, regime)
+        signalDetector.analyzeStockWithIndicators(
+          r.stock,
+          r.quote,
+          r.indicators,
+          r.automatedFairValue,
+          r.fairValueConfidence,
+          regime,
+          benchmarkContext
+        )
       );
 
       // Sort descending by Fair Value Upside %
@@ -167,9 +184,17 @@ export function setupCommands(
     ctx.reply(`📊 جاري إجراء التحليل الفني وحساب القيمة العادلة لسهم ${stock.nameAr} (${symbol})...`);
 
     try {
-      const { regime } = await dataFetcher.detectMarketRegime();
+      const { regime, benchmarkContext } = await dataFetcher.detectMarketRegime();
       const { quote, indicators, automatedFairValue, fairValueConfidence } = await dataFetcher.getQuoteAndIndicators(stock);
-      const analysis = signalDetector.analyzeStockWithIndicators(stock, quote, indicators, automatedFairValue, fairValueConfidence, regime);
+      const analysis = signalDetector.analyzeStockWithIndicators(
+        stock,
+        quote,
+        indicators,
+        automatedFairValue,
+        fairValueConfidence,
+        regime,
+        benchmarkContext
+      );
       ctx.replyWithHTML(formatSignalCard(analysis, shariaInfo));
     } catch (err) { logger.error(`Error in /signals for ${symbol}: ${err}`); ctx.reply(`❌ تعذر جلب التحليل لسهم ${symbol}. تأكد من صحة الرمز.`); }
   });

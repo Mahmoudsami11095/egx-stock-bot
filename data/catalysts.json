@@ -1,0 +1,12 @@
+{
+  "updatedAt": "2026-12-26",
+  "blackoutWindowDays": 3,
+  "_example": {
+    "symbol": "COMI",
+    "type": "EARNINGS | EX_DIVIDEND | RIGHTS_ISSUE | SPLIT | SUSPENDED | DISCLOSURE",
+    "date": "2027-02-15",
+    "description": "FY 2026 earnings release",
+    "impact": "POSITIVE | NEGATIVE | NEUTRAL"
+  },
+  "events": []
+}

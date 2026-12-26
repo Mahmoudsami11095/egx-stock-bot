@@ -100,8 +100,13 @@ async function bootstrap() {
     try {
       const source = (req.query.source as any) || 'tradingview';
       const useOverrides = req.query.use_overrides === 'true';
+      if (dataFetcher.getMarketRegime() === 'UNKNOWN') {
+        await dataFetcher.detectMarketRegime();
+      }
       const watchlist = stateManager.getWatchlist();
       const batchResults = await dataFetcher.getBatchQuoteAndIndicators(watchlist, source);
+      const regime = dataFetcher.getMarketRegime();
+      const benchmarkContext = dataFetcher.getBenchmarkContext();
       const results = [];
       for (const item of batchResults) {
         const analysis = signalDetector.analyzeStockWithIndicators(
@@ -110,7 +115,8 @@ async function bootstrap() {
           item.indicators,
           item.automatedFairValue,
           item.fairValueConfidence,
-          dataFetcher.getMarketRegime()
+          regime,
+          benchmarkContext
         );
 
         // Enrich with real-time Sharia Compliance metrics (Zakat & Purification)

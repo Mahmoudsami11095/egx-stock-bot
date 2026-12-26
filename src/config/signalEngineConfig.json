@@ -1,0 +1,71 @@
+{
+  "weights": {
+    "trendStructure": 0.25,
+    "momentumTiming": 0.15,
+    "volumeLiquidity": 0.20,
+    "sectorRelativeStrength": 0.15,
+    "fundamentalValuation": 0.15,
+    "macroContext": 0.10
+  },
+  "thresholds": {
+    "strongBuy": 60,
+    "buy": 25,
+    "trim": -15,
+    "sell": -35,
+    "strongSell": -60,
+    "riskOffBuy": 40,
+    "riskOffStrongBuy": 75
+  },
+  "vetoes": {
+    "hardMinAdvEgp": 250000,
+    "softMinAdvEgp": 1000000,
+    "limitLockPercent": 9.5,
+    "limitPinTolerancePercent": 0.2,
+    "maxAtrPercent": 8.0,
+    "maxGapPercent": 6.0,
+    "minRrTp1": 1.5,
+    "minRrTp2": 2.0
+  },
+  "sizing": {
+    "riskPerTradePercent": 1.5,
+    "maxPositionPercent": 15,
+    "neutralMaxPositionPercent": 10,
+    "riskOffMaxPositionPercent": 7.5,
+    "softVetoMaxPositionPercent": 5.0
+  },
+  "alertHygiene": {
+    "cooldownMs": 14400000,
+    "significantMovePercent": 4.0,
+    "signalTtlHours": 24,
+    "historyMaxEntries": 2000
+  },
+  "egxSession": {
+    "timezone": "Africa/Cairo",
+    "tradingDays": [0, 1, 2, 3, 4],
+    "openHour": 10,
+    "openMinute": 0,
+    "closeHour": 14,
+    "closeMinute": 30,
+    "marketOpenGraceMinutes": 5,
+    "holidays": [
+      "2026-01-01",
+      "2026-01-07",
+      "2026-01-25",
+      "2026-03-20",
+      "2026-03-21",
+      "2026-03-22",
+      "2026-04-12",
+      "2026-04-13",
+      "2026-04-25",
+      "2026-05-01",
+      "2026-05-27",
+      "2026-05-28",
+      "2026-05-29",
+      "2026-06-16",
+      "2026-06-30",
+      "2026-07-23",
+      "2026-08-25",
+      "2026-10-06"
+    ]
+  }
+}

@@ -1,12 +1,21 @@
 import https from 'https';import fs from 'fs';
 import path from 'path';
-import { StockQuote, Candle, TechnicalIndicators, MarketRegime, DataSource } from '../types/stock';
+import { StockQuote, Candle, TechnicalIndicators, MarketRegime, DataSource, BenchmarkContext } from '../types/stock';
 import { StockMeta, getSectorPE, getSectorPB, getCbeMacroDiscountFactor, getStockFxSensitivity, BASE_USD_EGP_RATE } from '../constants/stocks';
 import { computeFairValue } from './fairValueEngine';
 import { logger } from './logger';
 import { NewsScraperService } from './newsScraperService';
 import { AiExtractionService, ExtractedFundamentals } from './aiExtractionService';
 import { fetchAutomatedEarningsFromRss, AutomatedParsedEarnings } from './automatedEarningsParser';
+import {
+  fetchSectorRotationSnapshot,
+  loadStockasticLive,
+  fetchMubasherFourQuartersMap,
+  resolveEnrichedFundamentals,
+  loadInvestorFlows,
+  scoreNewsSnippetsSentiment,
+} from './signals';
+import { fetchYahooHistoricalCandles } from '../backtest/historicalCandleFetcher';
 
 // ─── EARNINGS OVERRIDE LOADING ──────────────────────────────────────────────
 interface EarningsOverride {
@@ -315,27 +324,38 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
-// Market Regime Cache
+// Market Regime & Benchmark Cache
 let cachedMarketRegime: MarketRegime = 'UNKNOWN';
+let cachedBenchmarkContext: BenchmarkContext = {};
 let cachedUsdEgp: number = 0;
 let lastUsdEgpFetch: number = 0;
 
-// Fundamentals Extraction Cache
+// Fundamentals Extraction & News Sentiment Cache
 const cachedFundamentals: Map<string, { data: ExtractedFundamentals; timestamp: number }> = new Map();
+const cachedNewsSentiment: Map<string, { score: number | null; timestamp: number }> = new Map();
 const newsScraper = new NewsScraperService();
 const aiExtractor = new AiExtractionService();
+
+function optNum(v: unknown, decimals?: number): number | undefined {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return undefined;
+  return decimals !== undefined ? Number(v.toFixed(decimals)) : v;
+}
 
 export class DataFetcherService {
 
   /**
-   * Detects broad EGX30 market regime (BULLISH/BEARISH) and USD/EGP macro rate.
+   * Detects broad EGX30 + EGX70EWI 3-state market regime (BULLISH/NEUTRAL/BEARISH)
+   * and fetches USD/EGP macro rate in parallel.
    * Called once per scan cycle before individual stock analysis.
    */
-  async detectMarketRegime(): Promise<{ regime: MarketRegime; usdEgp: number }> {
-    return new Promise((resolve) => {
+  async detectMarketRegime(): Promise<{ regime: MarketRegime; usdEgp: number; benchmarkContext: BenchmarkContext }> {
+    const usdEgpPromise = this.fetchUsdEgp().catch(() => cachedUsdEgp || 49.5);
+    const sectorPromise = fetchSectorRotationSnapshot().catch(() => ({ sectors: {}, marketBreadthAbove50Percent: undefined, timestamp: Date.now() }));
+
+    const regimePromise = new Promise<MarketRegime>((resolve) => {
       const postData = JSON.stringify({
-        symbols: { tickers: ['EGX:EGX30'] },
-        columns: ['close', 'SMA20', 'SMA50', 'RSI', 'ATR']
+        symbols: { tickers: ['EGX:EGX30', 'EGX:EGX70EWI'] },
+        columns: ['close', 'EMA20', 'SMA20', 'SMA50', 'EMA200', 'RSI', 'ATR', 'Perf.W', 'Perf.1M', 'Perf.3M']
       });
 
       const options = {
@@ -355,27 +375,88 @@ export class DataFetcherService {
         res.on('data', (chunk) => (body += chunk));
         res.on('error', (e) => {
           logger.error(`Response error detecting market regime: ${e}`);
-          resolve({ regime: cachedMarketRegime, usdEgp: cachedUsdEgp });
+          resolve(cachedMarketRegime);
         });
         res.on('end', () => {
           try {
             const json = JSON.parse(body);
-            const row = json.data?.[0];
-            if (row?.d) {
-              const [close, sma20, sma50] = row.d;
-              cachedMarketRegime = (close > sma20 && sma20 > sma50) ? 'BULLISH' : 'BEARISH';
-              logger.info(`📊 Market Regime: ${cachedMarketRegime} (EGX30: ${close}, SMA20: ${sma20?.toFixed(0)}, SMA50: ${sma50?.toFixed(0)})`);
+            const rows: any[] = json.data || [];
+            const row30 = rows.find((r) => r.s === 'EGX:EGX30');
+            const row70 = rows.find((r) => r.s === 'EGX:EGX70EWI');
+
+            const newCtx: BenchmarkContext = { ...cachedBenchmarkContext };
+
+            let egx30Bull = false;
+            let egx30Bear = false;
+            let egx30Above200 = false;
+            if (row30?.d) {
+              const [close, _ema20, sma20, sma50, ema200, _rsi, _atr, perfW, perf1M, perf3M] = row30.d;
+              if (typeof close === 'number' && Number.isFinite(close)) {
+                newCtx.egx30 = {
+                  close,
+                  perfW: optNum(perfW, 2),
+                  perf1M: optNum(perf1M, 2),
+                  perf3M: optNum(perf3M, 2),
+                };
+                egx30Bull = typeof sma20 === 'number' && typeof sma50 === 'number' && close > sma20 && sma20 > sma50;
+                egx30Bear = typeof sma20 === 'number' && typeof sma50 === 'number' && close < sma20 && close < sma50;
+                egx30Above200 = typeof ema200 === 'number' && close > ema200;
+              }
             }
+
+            let egx70Bull = false;
+            let egx70Bear = false;
+            if (row70?.d) {
+              const [close, _ema20, sma20, sma50, _ema200, _rsi, _atr, perfW, perf1M, perf3M] = row70.d;
+              if (typeof close === 'number' && Number.isFinite(close)) {
+                newCtx.egx70 = {
+                  close,
+                  perfW: optNum(perfW, 2),
+                  perf1M: optNum(perf1M, 2),
+                  perf3M: optNum(perf3M, 2),
+                };
+                egx70Bull = typeof sma20 === 'number' && typeof sma50 === 'number' && close > sma20 && sma20 > sma50;
+                egx70Bear = typeof sma50 === 'number' && close < sma50;
+              }
+            }
+
+            if (row30?.d) {
+              if (egx30Bull && (egx70Bull || egx30Above200)) {
+                cachedMarketRegime = 'BULLISH';
+              } else if (egx30Bear && (egx70Bear || !row70?.d)) {
+                cachedMarketRegime = 'BEARISH';
+              } else {
+                cachedMarketRegime = 'NEUTRAL';
+              }
+            }
+
+            cachedBenchmarkContext = newCtx;
+            logger.info(
+              `📊 Market Regime: ${cachedMarketRegime} (EGX30: ${newCtx.egx30?.close ?? 'N/A'}, EGX70: ${newCtx.egx70?.close ?? 'N/A'})`
+            );
           } catch (e) {
             logger.error(`Error detecting market regime: ${e}`);
           }
-          resolve({ regime: cachedMarketRegime, usdEgp: cachedUsdEgp });
+          resolve(cachedMarketRegime);
         });
       });
-      req.on('error', () => resolve({ regime: cachedMarketRegime, usdEgp: cachedUsdEgp }));
+      req.on('error', () => resolve(cachedMarketRegime));
       req.write(postData);
       req.end();
     });
+
+    const [regime, usdEgp, sectorSnapshot] = await Promise.all([regimePromise, usdEgpPromise, sectorPromise]);
+    cachedBenchmarkContext = {
+      ...cachedBenchmarkContext,
+      usdEgpRate: usdEgp,
+      investorFlows: loadInvestorFlows(),
+      sectors: Object.keys(sectorSnapshot.sectors || {}).length > 0 ? sectorSnapshot.sectors : cachedBenchmarkContext.sectors,
+      marketBreadthAbove50Percent:
+        sectorSnapshot.marketBreadthAbove50Percent !== undefined
+          ? sectorSnapshot.marketBreadthAbove50Percent
+          : cachedBenchmarkContext.marketBreadthAbove50Percent,
+    };
+    return { regime, usdEgp, benchmarkContext: cachedBenchmarkContext };
   }
 
   /**
@@ -425,6 +506,13 @@ export class DataFetcherService {
 
   getMarketRegime(): MarketRegime {
     return cachedMarketRegime;
+  }
+
+  getBenchmarkContext(): BenchmarkContext {
+    return {
+      ...cachedBenchmarkContext,
+      usdEgpRate: cachedUsdEgp || cachedBenchmarkContext.usdEgpRate,
+    };
   }
 
   /**
@@ -499,7 +587,40 @@ export class DataFetcherService {
         'net_income_fy',
         'last_annual_eps',
         'earnings_release_date',
-        'after_tax_margin'
+        'after_tax_margin',
+        // Phase 1 Multi-Factor columns (live-verified HTTP 200)
+        'open',
+        'Value.Traded',
+        'average_volume_10d_calc',
+        'EMA20',
+        'EMA50',
+        'EMA200',
+        'SMA200',
+        'EMA20|1W',
+        'SMA50|1W',
+        'RSI|1W',
+        'ADX+DI',
+        'ADX-DI',
+        'Stoch.K',
+        'Stoch.D',
+        'ROC',
+        'ChaikinMoneyFlow',
+        'MoneyFlow',
+        'VWAP',
+        'Pivot.M.Classic.S1',
+        'Pivot.M.Classic.S2',
+        'Pivot.M.Classic.R1',
+        'Pivot.M.Classic.R2',
+        'Pivot.M.Classic.Middle',
+        'Perf.W',
+        'Perf.1M',
+        'Perf.3M',
+        'return_on_equity',
+        'debt_to_equity',
+        'net_margin',
+        'operating_margin',
+        'free_cash_flow_ttm',
+        'total_revenue_yoy_growth_ttm'
       ]
     });
 
@@ -537,8 +658,10 @@ export class DataFetcherService {
             const json = JSON.parse(body);
             const results: BatchStockResult[] = [];
 
-            // Load earnings overrides ONCE per batch (not per stock)
-            const earningsOverrides = loadEarningsOverrides();
+            // Load live Google Sheet overrides, Stockastic LTM, and Mubasher 4Q TTM ONCE per batch
+            const earningsOverrides = await fetchGoogleSheetOverridesDF().catch(() => loadEarningsOverrides());
+            const stockasticMap = loadStockasticLive();
+            const fourQMap = await fetchMubasherFourQuartersMap(earningsOverrides).catch(() => new Map());
 
             // First pass: parse all rows into intermediate results (no awaits)
             const parsedRows: Array<{
@@ -591,7 +714,40 @@ export class DataFetcherService {
                 netIncomeFy,
                 lastAnnualEpsRaw,
                 earningsReleaseDateRaw,
-                afterTaxMarginRaw
+                afterTaxMarginRaw,
+                // Phase 1 Multi-Factor fields
+                openPriceRaw,
+                valueTradedRaw,
+                avgVolume10dRaw,
+                ema20Raw,
+                ema50Raw,
+                ema200Raw,
+                sma200Raw,
+                ema20WeeklyRaw,
+                sma50WeeklyRaw,
+                rsiWeeklyRaw,
+                adxPlusDiRaw,
+                adxMinusDiRaw,
+                stochKRaw,
+                stochDRaw,
+                rocRaw,
+                cmfRaw,
+                mfiRaw,
+                vwapRaw,
+                pivotS1Raw,
+                pivotS2Raw,
+                pivotR1Raw,
+                pivotR2Raw,
+                pivotMiddleRaw,
+                perfWRaw,
+                perf1MRaw,
+                perf3MRaw,
+                roeRaw,
+                debtToEquityRaw,
+                netMarginRaw,
+                operatingMarginRaw,
+                freeCashFlowTtmRaw,
+                revenueGrowthYoyRaw
               ] = row.d;
 
               const currentPrice = Number((closePrice || 0).toFixed(2));
@@ -602,14 +758,29 @@ export class DataFetcherService {
               const change = (currentPrice * (changePercent || 0)) / 100;
               const previousClose = currentPrice - change;
 
-              // Smart EPS Engine with manual override support (overrides loaded once per batch)
-              const override = earningsOverrides[stock.symbol.toUpperCase()] || null;
+              // Smart EPS Engine + Phase 2 Multi-Source Fundamental Enricher (Override > 4Q TTM > Stockastic > TV)
+              const symUpper = stock.symbol.toUpperCase();
+              const override = earningsOverrides[symUpper] || null;
               const smartEpsResult = computeSmartEps(
                 epsRaw, netIncomeRaw, netIncomeFq, netIncomeFy,
                 lastAnnualEpsRaw, earningsReleaseDateRaw, totalSharesRaw,
                 dpsRaw, override
               );
-              const effectiveEps = smartEpsResult.eps ?? undefined;
+              const usdEgpRate = cachedUsdEgp || 49.5;
+              const enrichedFund = resolveEnrichedFundamentals({
+                symbol: symUpper,
+                currentPrice,
+                totalShares: totalSharesRaw,
+                tvEps: smartEpsResult.eps ?? undefined,
+                tvEpsConfidence: smartEpsResult.confidence,
+                tvNetMargin: optNum(netMarginRaw, 2),
+                override,
+                stockasticEntry: stockasticMap[symUpper],
+                fourQEntry: fourQMap.get(symUpper),
+                usdEgpRate,
+              });
+              const effectiveEps = enrichedFund.eps;
+              const effectiveEpsConfidence = enrichedFund.epsConfidence;
 
               // Dynamic DPS & Dividend Yield resolution
               const overrideDps = override?.dps;
@@ -640,20 +811,31 @@ export class DataFetcherService {
                 dividendPerShare: effectiveDivPerShare
               };
 
-              // Daily Pivot-Point Calculation using day's High/Low/Close for intraday relevance
+              // Structural Support / Resistance using real Classic Monthly Pivots (no forced ATR clamp!)
               const safeDayHigh = dayHigh || currentPrice;
               const safeDayLow = dayLow || currentPrice;
-              const pivotPoint = (safeDayHigh + safeDayLow + currentPrice) / 3;
-
-              const calculatedSupport = Number((2 * pivotPoint - safeDayHigh).toFixed(2));
-              const calculatedResistance = Number((2 * pivotPoint - safeDayLow).toFixed(2));
-
-              // ATR-proportional support/resistance clamp instead of fixed 2%
               const effectiveAtr = atrVal || currentPrice * 0.02;
-              const supportFloor = currentPrice - 2.0 * effectiveAtr;
-              const resistanceCeiling = currentPrice + 2.0 * effectiveAtr;
-              const support = stock.defaultSupport || Math.max(0.01, Math.min(calculatedSupport, supportFloor));
-              const resistance = stock.defaultResistance || Math.max(resistanceCeiling, calculatedResistance);
+
+              const pS1 = optNum(pivotS1Raw, 2);
+              const pS2 = optNum(pivotS2Raw, 2);
+              const pR1 = optNum(pivotR1Raw, 2);
+              const pR2 = optNum(pivotR2Raw, 2);
+              const pMid = optNum(pivotMiddleRaw, 2);
+
+              let derivedSupport: number | undefined;
+              if (pMid !== undefined && currentPrice > pMid) derivedSupport = pMid;
+              else if (pS1 !== undefined && currentPrice >= pS1) derivedSupport = pS1;
+              else if (pS2 !== undefined) derivedSupport = pS2;
+              else if (pS1 !== undefined) derivedSupport = pS1;
+
+              let derivedResistance: number | undefined;
+              if (pMid !== undefined && currentPrice < pMid) derivedResistance = pMid;
+              else if (pR1 !== undefined && currentPrice <= pR1) derivedResistance = pR1;
+              else if (pR2 !== undefined) derivedResistance = pR2;
+              else if (pR1 !== undefined) derivedResistance = pR1;
+
+              const support = stock.defaultSupport ?? Math.max(0.01, derivedSupport ?? Math.min(safeDayLow, currentPrice - 1.5 * effectiveAtr));
+              const resistance = stock.defaultResistance ?? (derivedResistance ?? Math.max(safeDayHigh, currentPrice + 1.5 * effectiveAtr));
 
               const volRatio = avgVolume && avgVolume > 0 ? Number((volume / avgVolume).toFixed(2)) : 1;
 
@@ -671,14 +853,48 @@ export class DataFetcherService {
                 },
                 adx: adxVal ? Number(adxVal.toFixed(2)) : 20,
                 atr: Number(effectiveAtr.toFixed(2)),
-                support,
-                resistance,
+                support: Number(support.toFixed(2)),
+                resistance: Number(resistance.toFixed(2)),
                 volumeSpike: volRatio >= 1.5,
                 volumeRatio: volRatio,
+                // Extended Phase 1 multi-factor fields (null preserved as undefined!)
+                openPrice: optNum(openPriceRaw, 2),
+                ema20: optNum(ema20Raw, 2),
+                ema50: optNum(ema50Raw, 2),
+                ema200: optNum(ema200Raw, 2),
+                sma200: optNum(sma200Raw, 2),
+                ema20Weekly: optNum(ema20WeeklyRaw, 2),
+                sma50Weekly: optNum(sma50WeeklyRaw, 2),
+                rsiWeekly: optNum(rsiWeeklyRaw, 2),
+                adxPlusDi: optNum(adxPlusDiRaw, 2),
+                adxMinusDi: optNum(adxMinusDiRaw, 2),
+                stochK: optNum(stochKRaw, 2),
+                stochD: optNum(stochDRaw, 2),
+                roc: optNum(rocRaw, 2),
+                cmf: optNum(cmfRaw, 4),
+                mfi: optNum(mfiRaw, 2),
+                vwap: optNum(vwapRaw, 2),
+                pivotMiddle: pMid,
+                pivotS1: pS1,
+                pivotS2: pS2,
+                pivotR1: pR1,
+                pivotR2: pR2,
+                valueTraded: optNum(valueTradedRaw, 0),
+                avgVolume10d: optNum(avgVolume10dRaw, 0),
+                perfW: optNum(perfWRaw, 2),
+                perf1M: optNum(perf1MRaw, 2),
+                perf3M: optNum(perf3MRaw, 2),
+                roe: optNum(roeRaw, 2),
+                debtToEquity: optNum(debtToEquityRaw, 2),
+                netMargin: enrichedFund.netMargin,
+                operatingMargin: optNum(operatingMarginRaw, 2),
+                freeCashFlowTtm: optNum(freeCashFlowTtmRaw, 0),
+                revenueGrowthYoy: optNum(revenueGrowthYoyRaw, 2),
+                fundamentalProvenance: enrichedFund.provenance,
+                newsSentimentScore: cachedNewsSentiment.get(symUpper)?.score ?? undefined,
               };
 
               // Fair value via unified multi-model engine (single source of truth)
-              const usdEgpRate = cachedUsdEgp || 49.5;
               const { fairValue: automatedFairValue, confidence: fairValueConfidence } =
                 computeFairValue({
                   eps: effectiveEps,
@@ -691,7 +907,7 @@ export class DataFetcherService {
                   recommendScore,
                   sector: stock.sector,
                   usdEgpRate,
-                  epsConfidence: smartEpsResult.confidence,
+                  epsConfidence: effectiveEpsConfidence,
                   symbol: stock.symbol,
                   name: stock.nameEn,
                 });
@@ -734,6 +950,10 @@ export class DataFetcherService {
             }
 
             for (let i = 0; i < parsedRows.length; i++) {
+              const cachedSent = cachedNewsSentiment.get(parsedRows[i].stock.symbol.toUpperCase());
+              if (cachedSent && cachedSent.score !== null) {
+                parsedRows[i].indicators.newsSentimentScore = cachedSent.score;
+              }
               results.push({
                 ...parsedRows[i],
                 fundamentals: fundamentalsList[i] || undefined
@@ -796,6 +1016,8 @@ export class DataFetcherService {
     try {
       const snippets = await newsScraper.fetchRecentFinancialNews(stock.nameAr);
       if (snippets.length > 0) {
+        const sentScore = scoreNewsSnippetsSentiment(snippets);
+        cachedNewsSentiment.set(stock.symbol.toUpperCase(), { score: sentScore, timestamp: now });
         const fundamentals = await aiExtractor.extractFundamentalsFromNews(snippets);
         if (fundamentals && (fundamentals.netProfit || fundamentals.revenue)) {
           cachedFundamentals.set(stock.symbol, { data: fundamentals, timestamp: now });
@@ -843,8 +1065,9 @@ export class DataFetcherService {
     return quote;
   }
 
-  async getHistoricalCandles(stock: StockMeta, days: number = 90): Promise<Candle[]> {
-    return [];
+  async getHistoricalCandles(stock: StockMeta, days: number = 250): Promise<Candle[]> {
+    const range = days <= 30 ? '1mo' : days <= 90 ? '3mo' : days <= 180 ? '6mo' : days <= 365 ? '1y' : '2y';
+    return fetchYahooHistoricalCandles(stock.symbol, range);
   }
 
   /**

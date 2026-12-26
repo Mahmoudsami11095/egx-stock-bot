@@ -1,8 +1,33 @@
 import fs from 'fs';
 import path from 'path';
-import { StockQuote, StockAnalysisResult, SignalType, TechnicalIndicators, FairValueConfidence, MarketRegime } from '../types/stock';
+import signalEngineConfig from '../config/signalEngineConfig.json';
+import {
+  BenchmarkContext,
+  FairValueConfidence,
+  MarketRegime,
+  PillarBreakdown,
+  SignalConfidence,
+  SignalType,
+  StockAnalysisResult,
+  StockQuote,
+  TechnicalIndicators,
+} from '../types/stock';
 import { StockMeta, getStockFxSensitivity, BASE_USD_EGP_RATE } from '../constants/stocks';
-import { logger } from './logger';
+import {
+  applyHardVetoes,
+  computeInvestorFlowScore,
+  computeStructuralTradePlan,
+  evaluateCatalystStatus,
+  getCairoDateParts,
+  resolveCanonicalSector,
+  scoreFundamentalValuation,
+  scoreMacroContext,
+  scoreMomentumAndTiming,
+  scoreSectorAndRelativeStrength,
+  scoreTrendAndStructure,
+  scoreVolumeAndLiquidity,
+  weightedAverage,
+} from './signals';
 
 export class SignalDetectorService {
   private historyFilePath = path.join(process.cwd(), 'data', 'signal_history.json');
@@ -21,25 +46,32 @@ export class SignalDetectorService {
 
   private logSignalHistory(analysis: StockAnalysisResult): void {
     if (process.env.VERCEL) return;
-    // Fire-and-forget async write to avoid blocking the event loop during batch scans
     try {
       const historyFilePath = this.historyFilePath;
+      const maxEntries = signalEngineConfig.alertHygiene.historyMaxEntries || 2000;
       const entry = {
+        signalId: analysis.signalId,
         symbol: analysis.quote.symbol,
         timestamp: new Date().toISOString(),
+        expiresAt: analysis.expiresAt,
         signalType: analysis.signalType,
         signalScore: analysis.signalScore,
+        signalConfidence: analysis.signalConfidence,
+        dataCompletenessPercent: analysis.dataCompletenessPercent,
+        activeVetoes: analysis.activeVetoes,
         currentPrice: analysis.quote.currentPrice,
         fairValue: analysis.fairValue,
         fairValueConfidence: analysis.fairValueConfidence,
         marketRegime: analysis.marketRegime,
         suggestedTarget1: analysis.suggestedTarget.target1,
+        suggestedTarget2: analysis.suggestedTarget.target2,
+        suggestedTarget3: analysis.suggestedTarget.target3,
         suggestedStopLoss: analysis.suggestedStopLoss,
         positionSizePercent: analysis.positionSizePercent,
         riskRewardRatio: analysis.riskRewardRatio,
+        riskRewardToTp2: analysis.riskRewardToTp2,
       };
 
-      // Use setImmediate to defer the synchronous file I/O out of the hot path
       setImmediate(() => {
         try {
           let history: any[] = [];
@@ -48,8 +80,7 @@ export class SignalDetectorService {
             history = JSON.parse(raw);
           }
           history.push(entry);
-          // Keep last 500 signals
-          if (history.length > 500) history = history.slice(-500);
+          if (history.length > maxEntries) history = history.slice(-maxEntries);
           fs.writeFileSync(historyFilePath, JSON.stringify(history, null, 2), 'utf8');
         } catch (_) {
           // Gracefully ignore filesystem write errors on read-only serverless hosts
@@ -66,216 +97,208 @@ export class SignalDetectorService {
     indicators: TechnicalIndicators,
     automatedFairValue: number,
     fairValueConfidence: FairValueConfidence = 'LOW',
-    marketRegime: MarketRegime = 'UNKNOWN'
+    marketRegime: MarketRegime = 'UNKNOWN',
+    benchmarkContext?: BenchmarkContext
   ): StockAnalysisResult {
     const price = quote.currentPrice;
-    const reasons: string[] = [];
-
-    // --- WEIGHTED COMPOSITE SIGNAL SCORING ---
-    // Each factor outputs a component score in [-2, +2] range
-    // Final score = weighted sum of all component scores
-    const weights = {
-      valuation: 0.30,
-      trend: 0.25,
-      rsi: 0.20,
-      volume: 0.15,
-      macd: 0.10,
-    };
-
     const fairValue = automatedFairValue;
-    const fairValueUpsidePercent = Number((((fairValue - price) / price) * 100).toFixed(2));
+    const fairValueUpsidePercent = price > 0 ? Number((((fairValue - price) / price) * 100).toFixed(2)) : 0;
+    const usdEgpRate = benchmarkContext?.usdEgpRate ?? 49.5;
 
-    // Factor 1: Valuation Gap (weight: 0.30)
-    let valuationScore = 0;
-    if (fairValueUpsidePercent >= 30) {
-      valuationScore = 2;
-      reasons.push(`💎 DEEPLY UNDERVALUED: ${fairValueUpsidePercent}% below Fair Value (${fairValue} EGP).`);
-    } else if (fairValueUpsidePercent >= 15) {
-      valuationScore = 1;
-      reasons.push(`💎 UNDERVALUED: ${fairValueUpsidePercent}% below Fair Value (${fairValue} EGP).`);
-    } else if (fairValueUpsidePercent <= -25) {
-      valuationScore = -2;
-      reasons.push(`🚨 SEVERELY OVERVALUED: ${Math.abs(fairValueUpsidePercent)}% above Fair Value (${fairValue} EGP).`);
-    } else if (fairValueUpsidePercent <= -10) {
-      valuationScore = -1;
-      reasons.push(`⚠️ OVERVALUED: ${Math.abs(fairValueUpsidePercent)}% above Fair Value (${fairValue} EGP).`);
-    }
+    // ─── 1. 6-PILLAR MULTI-FACTOR SCORING (-100 to +100) ────────────────────
+    const canonicalSectorKey = resolveCanonicalSector(stock.symbol, stock.nameAr, stock.nameEn, stock.sector);
+    const sectorContext = benchmarkContext?.sectors?.[canonicalSectorKey];
+    const marketBreadthPercent = benchmarkContext?.marketBreadthAbove50Percent;
+    const catalystStatus = evaluateCatalystStatus(stock.symbol);
+    const investorFlowScore = computeInvestorFlowScore(stock.symbol, benchmarkContext?.investorFlows);
+    const newsSentimentScore = indicators.newsSentimentScore;
 
-    // Factor 2: RSI (weight: 0.20)
-    let rsiScore = 0;
-    if (indicators.rsi < 30) {
-      rsiScore = 2;
-      reasons.push(`🚀 RSI (${indicators.rsi}) Oversold (<30) - Strong rebound opportunity.`);
-    } else if (indicators.rsi < 40) {
-      rsiScore = 1;
-      reasons.push(`📈 RSI (${indicators.rsi}) in bullish accumulation zone.`);
-    } else if (indicators.rsi > 75) {
-      rsiScore = -2;
-      reasons.push(`🚨 RSI (${indicators.rsi}) Extreme Overbought (>75) - Peak danger.`);
-    } else if (indicators.rsi > 65) {
-      rsiScore = -1;
-      reasons.push(`⚠️ RSI (${indicators.rsi}) in Overbought zone (>65).`);
-    } else if (indicators.rsi > 60) {
-      rsiScore = -0.5;
-      reasons.push(`📊 RSI (${indicators.rsi}) elevated — early overbought signal.`);
-    }
-
-    // Factor 3: MACD Crossover (weight: 0.10)
-    let macdScore = 0;
-    if (indicators.macd?.macd !== undefined && indicators.macd?.signal !== undefined) {
-      if (indicators.macd.macd > indicators.macd.signal) {
-        macdScore = 1;
-        reasons.push(`✨ MACD Bullish: Line (${indicators.macd.macd}) > Signal (${indicators.macd.signal}).`);
-      } else if (indicators.macd.macd < indicators.macd.signal) {
-        macdScore = -1;
-        reasons.push(`🔻 MACD Bearish: Line (${indicators.macd.macd}) < Signal (${indicators.macd.signal}).`);
-      }
-    }
-
-    // Factor 4: ADX-Weighted Trend (SMA20 vs SMA50) (weight: 0.25)
-    const isWeakTrend = (indicators.adx || 20) < 20;
-    const trendDampen = isWeakTrend ? 0.5 : 1.0;
-    let trendScore = 0;
-    if (isWeakTrend) {
-      reasons.push(`ℹ️ ADX (${indicators.adx || 20}) low trend - signal weight reduced.`);
-    }
-    if (indicators.sma20 > indicators.sma50) {
-      trendScore = 1 * trendDampen;
-      reasons.push(`✨ Bullish: SMA20 (${indicators.sma20}) > SMA50 (${indicators.sma50}).`);
-    } else if (indicators.sma20 < indicators.sma50) {
-      trendScore = -1 * trendDampen;
-      reasons.push(`🔻 Bearish: SMA20 (${indicators.sma20}) < SMA50 (${indicators.sma50}).`);
-    }
-
-    // Factor 5: Volume Profile (weight: 0.15)
-    let volumeScore = 0;
-    if (indicators.volumeRatio >= 1.5) {
-      volumeScore = 1;
-      reasons.push(`🔥 Volume Spike: ${indicators.volumeRatio}× average (institutional interest).`);
-    } else if (indicators.volumeRatio < 0.8) {
-      volumeScore = -1;
-      reasons.push(`📉 Low Volume: ${indicators.volumeRatio}× average (weak conviction).`);
-    }
-
-    // Support / Resistance Breakout (bonus, not weighted — additive)
-    let breakoutBonus = 0;
-    const distToResistance = ((indicators.resistance - price) / price) * 100;
-    const distToSupport = ((price - indicators.support) / price) * 100;
-
-    if (price >= indicators.resistance && indicators.volumeSpike) {
-      breakoutBonus = 1.5;
-      reasons.push(`🔥 BREAKOUT CONFIRMED: Broke resistance ${indicators.resistance} EGP with volume ${indicators.volumeRatio}× avg!`);
-    } else if (distToSupport <= 3 && price >= indicators.support) {
-      breakoutBonus = 0.5;
-      reasons.push(`🎯 Near Support (${indicators.support} EGP) - good entry zone.`);
-    } else if (price < indicators.support) {
-      breakoutBonus = -1.5;
-      reasons.push(`🚨 STOP LOSS: Price broke below Support (${indicators.support} EGP).`);
-    }
-
-    // Weighted Composite Score
-    // Subtract volume's weighted contribution from breakout bonus to avoid double-counting
-    const volumeOverlap = (breakoutBonus > 0 && volumeScore > 0) ? volumeScore * weights.volume : 0;
-    let signalScore = (
-      valuationScore * weights.valuation +
-      rsiScore * weights.rsi +
-      macdScore * weights.macd +
-      trendScore * weights.trend +
-      volumeScore * weights.volume +
-      breakoutBonus * 0.30 - volumeOverlap  // Breakout carries 30% weight, deduplicate volume
+    const trendStructure = scoreTrendAndStructure(quote, indicators);
+    const momentumTiming = scoreMomentumAndTiming(quote, indicators, trendStructure.score);
+    const volumeLiquidity = scoreVolumeAndLiquidity(quote, indicators, investorFlowScore);
+    const sectorRelativeStrength = scoreSectorAndRelativeStrength(
+      quote,
+      indicators,
+      benchmarkContext,
+      sectorContext
+    );
+    const fundamentalValuation = scoreFundamentalValuation(
+      stock,
+      quote,
+      indicators,
+      fairValue,
+      fairValueConfidence
+    );
+    const macroContext = scoreMacroContext(
+      stock,
+      marketRegime,
+      usdEgpRate,
+      marketBreadthPercent,
+      newsSentimentScore,
+      catalystStatus.catalystScore
     );
 
-    // Market Regime Override (Fix #2 from Kimi)
-    if (marketRegime === 'BEARISH' && signalScore > 0) {
-      signalScore *= 0.5; // Halve bullish signals in bear market
-      reasons.push(`⚠️ Bear Market Filter: EGX30 BEARISH regime — bullish signals dampened.`);
+    const pillarBreakdown: PillarBreakdown = {
+      trendStructure,
+      momentumTiming,
+      volumeLiquidity,
+      sectorRelativeStrength,
+      fundamentalValuation,
+      macroContext,
+    };
+
+    const ov = benchmarkContext?.weightOverrides;
+    const pillarEntries: Array<{ key: keyof PillarBreakdown; p: typeof trendStructure }> = [
+      { key: 'trendStructure', p: trendStructure },
+      { key: 'momentumTiming', p: momentumTiming },
+      { key: 'volumeLiquidity', p: volumeLiquidity },
+      { key: 'sectorRelativeStrength', p: sectorRelativeStrength },
+      { key: 'fundamentalValuation', p: fundamentalValuation },
+      { key: 'macroContext', p: macroContext },
+    ];
+    const allPillars = pillarEntries.map((e) => e.p);
+
+    // Missing-pillar renormalization (respecting optional backtest weightOverrides)
+    const composite = weightedAverage(
+      pillarEntries.map(({ key, p }) => ({
+        score: p.score,
+        weight: ov && ov[key] !== undefined ? (ov[key] as number) : p.weight,
+      }))
+    );
+    const signalScore = composite.score !== null ? Number(composite.score.toFixed(2)) : 0;
+
+    const totalWeight = allPillars.reduce((acc, p) => acc + p.weight, 0);
+    const weightedCompleteness = allPillars.reduce((acc, p) => acc + p.weight * p.completeness, 0);
+    const dataCompletenessPercent = Math.round((weightedCompleteness / (totalWeight || 1)) * 100);
+
+    // Pillar directional agreement for confidence rating
+    const activeNonNeutral = allPillars.filter((p) => p.score !== null && Math.abs(p.score) >= 10);
+    const scoreSign = signalScore >= 0 ? 1 : -1;
+    const agreeing = activeNonNeutral.filter((p) => (p.score! >= 0 ? 1 : -1) === scoreSign).length;
+    const agreementRatio = activeNonNeutral.length > 0 ? agreeing / activeNonNeutral.length : 0;
+
+    let signalConfidence: SignalConfidence = 'LOW';
+    if (dataCompletenessPercent >= 70 && agreementRatio >= 0.70) {
+      signalConfidence = 'HIGH';
+    } else if (dataCompletenessPercent >= 45 && agreementRatio >= 0.50) {
+      signalConfidence = 'MEDIUM';
     }
 
-    signalScore = Number(signalScore.toFixed(2));
+    // ─── 2. 6-TIER SIGNAL CLASSIFICATION (with Risk-Off override) ───────────
+    const t = signalEngineConfig.thresholds;
+    const to = benchmarkContext?.thresholdOverrides;
+    const buyCutoff = marketRegime === 'BEARISH' ? (to?.riskOffBuy ?? t.riskOffBuy) : (to?.buy ?? t.buy);
+    const strongBuyCutoff =
+      marketRegime === 'BEARISH' ? (to?.riskOffStrongBuy ?? t.riskOffStrongBuy) : (to?.strongBuy ?? t.strongBuy);
 
-    // Classify Signal Type (weighted thresholds)
-    let signalType: SignalType = 'NEUTRAL';
-    if (signalScore >= 1.5) {
-      signalType = 'STRONG_BUY';
-    } else if (signalScore >= 0.5) {
-      signalType = 'BUY';
-    } else if (signalScore <= -1.5) {
-      signalType = 'STRONG_SELL';
-    } else if (signalScore <= -0.5) {
-      signalType = 'SELL';
+    let initialSignal: SignalType = 'NEUTRAL';
+    if (signalScore >= strongBuyCutoff) {
+      initialSignal = 'STRONG_BUY';
+    } else if (signalScore >= buyCutoff) {
+      initialSignal = 'BUY';
+    } else if (signalScore <= t.strongSell) {
+      initialSignal = 'STRONG_SELL';
+    } else if (signalScore <= t.sell) {
+      initialSignal = 'SELL';
+    } else if (signalScore <= t.trim) {
+      initialSignal = 'TRIM';
     }
 
-    if (reasons.length === 0) {
-      reasons.push(`Price consolidating around ${price} EGP.`);
-    }
-
-    // ATR-Based Trading Plan (Fix #1 from Kimi)
+    // ─── 3. DIRECTION-AWARE STRUCTURAL TRADE PLAN ────────────────────────────
     const atr = indicators.atr || price * 0.02;
+    const direction: 'LONG' | 'SHORT' =
+      initialSignal === 'TRIM' || initialSignal === 'SELL' || initialSignal === 'STRONG_SELL'
+        ? 'SHORT'
+        : 'LONG';
 
-    const suggestedEntry = {
-      min: Number((price - 0.5 * atr).toFixed(2)),
-      max: Number((price + 0.5 * atr).toFixed(2)),
-    };
+    const tradePlan = computeStructuralTradePlan(
+      direction,
+      price,
+      atr,
+      indicators,
+      fairValue,
+      marketRegime
+    );
 
-    const suggestedTarget = {
-      target1: Number((price + 2.0 * atr).toFixed(2)),
-      target2: Number((Math.max(price + 3.0 * atr, fairValue)).toFixed(2)),
-    };
+    // ─── 4. HARD VETOES & RISK CONTROLS ──────────────────────────────────────
+    const vetoResult = applyHardVetoes(
+      initialSignal,
+      signalScore,
+      quote,
+      indicators,
+      marketRegime,
+      tradePlan,
+      catalystStatus
+    );
 
-    const suggestedStopLoss = Number((price - 1.5 * atr).toFixed(2));
+    const signalType = vetoResult.finalSignal;
+    const positionSizePercent = vetoResult.adjustedPositionSizePercent;
+    const activeVetoes = vetoResult.activeVetoes;
 
-    // Risk-Adjusted Position Sizing (1% portfolio risk per trade, capped at 15%)
-    // Floor at 0.5% of price to prevent near-zero ATR from producing absurd sizes
-    const riskPerShare = Math.max(price * 0.005, price - suggestedStopLoss);
-    const riskPercent = riskPerShare / price;
-    const positionSizePercent = Number(Math.min(15, Math.max(1, Number((1 / riskPercent).toFixed(1)))).toFixed(1));
-
-    // Liquidity cap: max 20% of average daily volume
-    const adv = (quote.avgVolume || 1) * price;
-    let liquidityCapWarning: string | undefined = undefined;
-    if (adv < 250_000) {
-      liquidityCapWarning = `⚠️ سيولة منخفضة جداً: معدل التداول اليومي (${(adv/1000).toFixed(0)} ألف ج.م) قد يؤدي إلى انزلاق سعري (Slippage) عند الشراء أو البيع ببعض المحافظ الكبيرة.`;
-    } else if (adv < 1_000_000) {
-      liquidityCapWarning = `⚠️ سيولة متوسطة-منخفضة: معدل التداول اليومي (${(adv/1000).toFixed(0)} ألف ج.م). تجنب الدخول بأحجام كبيرة دفعة واحدة لعدم التأثير على السعر.`;
+    // ─── 5. TRANSPARENT EVIDENCE BREAKDOWN ───────────────────────────────────
+    const reasons: string[] = [];
+    for (const p of allPillars) {
+      for (const r of p.reasons) {
+        if (!reasons.includes(r)) reasons.push(r);
+      }
+    }
+    for (const vr of vetoResult.vetoReasons) {
+      reasons.push(vr);
+    }
+    if (dataCompletenessPercent < 70) {
+      const missingFields = allPillars.flatMap((p) => p.missing);
+      if (missingFields.length > 0) {
+        reasons.push(`ℹ️ اكتمال البيانات ${dataCompletenessPercent}% (مؤشرات غير متوفرة: ${missingFields.slice(0, 5).join(', ')}).`);
+      }
+    }
+    if (reasons.length === 0) {
+      reasons.push(`السهم يتحرك في نطاق تجميعي حول ${price} ج.م.`);
     }
 
     const fxSensitivity = getStockFxSensitivity(stock.sector);
-    const usdEgpRate = 49.5; // current realistic rate
     const devaluationPct = Math.max(0, (usdEgpRate - BASE_USD_EGP_RATE) / BASE_USD_EGP_RATE);
     const devaluationAdjustment = Number((1 + fxSensitivity * devaluationPct).toFixed(3));
 
-    const rewardPerShare = suggestedTarget.target1 - price;
-    const riskRewardRatio = Number(Math.max(0, rewardPerShare / riskPerShare).toFixed(2));
-
-    // --- INTRADAY SCALPING ALGORITHM (المضاربة اليومية) ---
-    // 1. Pivot Points (Standard)
+    // ─── 6. INTRADAY SCALPING ALGORITHM (FIXED PIVOT + DIRECTIONAL VOLUME) ───
     const dayHigh = quote.dayHigh || price;
     const dayLow = quote.dayLow || price;
-    const pivotPoint = (dayHigh + dayLow + price) / 3;
-    const r1 = (2 * pivotPoint) - dayLow;
-    const r2 = pivotPoint + (dayHigh - dayLow);
+    const prevClose = quote.previousClose || price;
+    const pivotPoint =
+      indicators.vwap && indicators.vwap > 0
+        ? indicators.vwap
+        : indicators.pivotMiddle && indicators.pivotMiddle > 0
+        ? indicators.pivotMiddle
+        : (dayHigh + dayLow + prevClose) / 3;
+
+    const r1 = indicators.pivotR1 ?? (2 * pivotPoint - dayLow);
+    const r2 = indicators.pivotR2 ?? (pivotPoint + (dayHigh - dayLow));
     const r3 = pivotPoint + 2 * (dayHigh - dayLow);
-    const s1 = (2 * pivotPoint) - dayHigh;
-    const s2 = pivotPoint - (dayHigh - dayLow);
+    const s1 = indicators.pivotS1 ?? (2 * pivotPoint - dayHigh);
+    const s2 = indicators.pivotS2 ?? (pivotPoint - (dayHigh - dayLow));
     const s3 = pivotPoint - 2 * (dayHigh - dayLow);
 
     let intradayScore = 0;
     const intradayReasons: string[] = [];
 
-    // 2. Score Calculation
-    // Price Action vs Pivot
+    // Price vs Anchor Pivot/VWAP
     if (price > pivotPoint) {
       intradayScore += 1;
-      intradayReasons.push(`السعر يتداول أعلى نقطة الارتكاز (${pivotPoint.toFixed(2)}) - إيجابي لحظياً`);
+      intradayReasons.push(`السعر يتداول أعلى نقطة الارتكاز/VWAP (${pivotPoint.toFixed(2)}) - إيجابي لحظياً`);
     } else if (price < pivotPoint) {
       intradayScore -= 1;
-      intradayReasons.push(`السعر يتداول أسفل نقطة الارتكاز (${pivotPoint.toFixed(2)}) - سلبي لحظياً`);
+      intradayReasons.push(`السعر يتداول أسفل نقطة الارتكاز/VWAP (${pivotPoint.toFixed(2)}) - سلبي لحظياً`);
     }
 
-    // Volume Velocity
+    // Directional Volume Velocity (fixes direction-blind intraday volume!)
+    const chg = quote.changePercent || 0;
     if (indicators.volumeSpike) {
-      intradayScore += 1.5;
-      intradayReasons.push(`🔥 سيولة عالية وزخم تداول مرتفع (${indicators.volumeRatio}x المتوسط)`);
+      if (chg > 0) {
+        intradayScore += 1.5;
+        intradayReasons.push(`🔥 سيولة شرائية عالية (${indicators.volumeRatio}x المتوسط)`);
+      } else if (chg < 0) {
+        intradayScore -= 1.5;
+        intradayReasons.push(`🚨 سيولة بيعية عالية (${indicators.volumeRatio}x المتوسط)`);
+      }
     } else if (indicators.volumeRatio < 0.5) {
       intradayScore -= 0.5;
       intradayReasons.push(`ضعف في السيولة اللحظية (${indicators.volumeRatio}x المتوسط)`);
@@ -302,99 +325,127 @@ export class SignalDetectorService {
       }
     }
 
-    // Cap score between -3 and +3
     intradayScore = Math.max(-3, Math.min(3, Number(intradayScore.toFixed(2))));
 
-    // 3. Classify Signal
     let intradaySignal: SignalType = 'NEUTRAL';
     if (intradayScore >= 2) intradaySignal = 'STRONG_BUY';
     else if (intradayScore >= 1) intradaySignal = 'BUY';
     else if (intradayScore <= -2) intradaySignal = 'STRONG_SELL';
     else if (intradayScore <= -1) intradaySignal = 'SELL';
 
-    // 4. Targets and Stops
-    const intradayEntry = Number(price.toFixed(2));
+    // Block intraday BUY/STRONG_BUY when limit-locked or illiquid
+    if (
+      (intradaySignal === 'BUY' || intradaySignal === 'STRONG_BUY') &&
+      (activeVetoes.includes('EGX_LIMIT_LOCKED') || activeVetoes.includes('LOW_LIQUIDITY_VETO'))
+    ) {
+      intradaySignal = 'NEUTRAL';
+      intradayReasons.push('🛑 تم حجب التوصية اللحظية بسبب قيد السيولة أو الحد السعري.');
+    }
 
+    const intradayEntry = Number(price.toFixed(2));
     let tp1 = Number(r1.toFixed(2));
     let tp2 = Number(r2.toFixed(2));
     let tp3 = Number(r3.toFixed(2));
     let sl = 0;
 
-    if (intradaySignal.includes('SELL')) {
-       tp1 = Number(s1.toFixed(2));
-       tp2 = Number(s2.toFixed(2));
-       tp3 = Number(s3.toFixed(2));
-       let rawStop = price < pivotPoint ? pivotPoint : r1;
-       const maxRiskPrice = price * 1.02; 
-       sl = Number(Math.min(rawStop, maxRiskPrice).toFixed(2));
+    if (intradaySignal === 'SELL' || intradaySignal === 'STRONG_SELL') {
+      tp1 = Number(s1.toFixed(2));
+      tp2 = Number(s2.toFixed(2));
+      tp3 = Number(s3.toFixed(2));
+      const rawStop = price < pivotPoint ? pivotPoint : r1;
+      const minStop = price * 1.0075;
+      const maxStop = price * 1.02;
+      sl = Number(Math.max(minStop, Math.min(rawStop, maxStop)).toFixed(2));
     } else {
-       let rawStop = price > pivotPoint ? pivotPoint : s1;
-       const maxRiskPrice = price * 0.98; // max 2% loss
-       sl = Number(Math.max(rawStop, maxRiskPrice).toFixed(2));
+      const rawStop = price > pivotPoint ? pivotPoint : s1;
+      const minStopPrice = price * 0.98;   // max 2.0% loss
+      const maxStopPrice = price * 0.9925; // min 0.75% stop distance
+      sl = Number(Math.min(maxStopPrice, Math.max(rawStop, minStopPrice)).toFixed(2));
     }
 
     const intradayStopLoss = sl;
-    const intradayTarget = intradaySignal === 'STRONG_BUY' ? tp2 : tp1; // Final target defaults to tp2 for strong buy, tp1 for buy
+    const intradayTarget = intradaySignal === 'STRONG_BUY' ? tp2 : tp1;
 
     if (intradayReasons.length === 0) {
       intradayReasons.push(`حركة عرضية وضعف في الزخم اللحظي`);
     }
 
-    // --- PROFESSIONAL STRATEGIES ---
-    // Short-Term (1-3 months)
+    // ─── 7. ALIGNED SHORT-TERM & LONG-TERM RECOMMENDATIONS ───────────────────
     let stAction = 'احتفاظ (Hold)';
     let stBadge = 'ترقب';
     let stReason = 'السهم يتداول في مسار عرضي، يُنصح بالاحتفاظ مع الالتزام بوقف الخسارة.';
-    if (indicators.sma20 > indicators.sma50 && indicators.macd && indicators.macd.macd !== undefined && indicators.macd.signal !== undefined && indicators.macd.macd > indicators.macd.signal) {
-      stAction = 'تجميع فني (Buy/Accumulate)';
-      stBadge = 'إيجابي';
-      stReason = 'اتجاه صاعد على المدى القصير مع زخم إيجابي للماكد. ينصح بالتجميع بالقرب من مناطق الدعم.';
+
+    if (signalType === 'STRONG_BUY' || signalType === 'BUY') {
+      stAction = signalType === 'STRONG_BUY' ? 'شراء وتجميع قوي (Strong Buy)' : 'تجميع فني (Buy/Accumulate)';
+      stBadge = marketRegime === 'BEARISH' ? 'إيجابي بحذر' : 'إيجابي';
+      stReason = 'توافق إيجابي متعدد العوامل مع نسبة عائد/مخاطرة مقبولة. التزم بنطاق الدخول الآمن ووقف الخسارة.';
+    } else if (signalType === 'STRONG_SELL' || signalType === 'SELL') {
+      stAction = 'خروج / تخفيف (Sell)';
+      stBadge = 'سلبي';
+      stReason = 'ضغط بيعي وكسر فني سلبي. يُنصح بحماية رأس المال والالتزام بوقف الخسارة.';
+    } else if (signalType === 'TRIM') {
+      stAction = 'جني أرباح جزئي (Trim)';
+      stBadge = 'مخاطرة';
+      stReason = 'بداية ضعف زخم أو تشبع سعري. يُنصح بتخفيف المراكز وجني جزء من الأرباح.';
+    } else if (activeVetoes.includes('LOW_LIQUIDITY_VETO') || activeVetoes.includes('INSUFFICIENT_RR')) {
+      stAction = 'مراقبة (Vetoed)';
+      stBadge = 'حذر';
+      stReason = vetoResult.vetoReasons[0] || 'تم تعليق التوصية بسبب ضوابط المخاطر والسيولة.';
     } else if (indicators.sma20 < indicators.sma50 && indicators.rsi < 40) {
       stAction = 'ترقب ارتداد (Watch)';
       stBadge = 'مراقبة';
-      stReason = 'السهم في مسار هابط ولكن يقترب من مناطق تشبع بيعي. ننتظر إشارة انعكاس.';
-    } else if (indicators.rsi > 70) {
-      stAction = 'جني أرباح جزئي (Take Profit)';
-      stBadge = 'مخاطرة';
-      stReason = 'السهم في مناطق تشبع شرائي قوية، يُنصح بتخفيف المراكز وجني الأرباح.';
+      stReason = 'السهم في مسار هابط ويقترب من مناطق تشبع بيعي. ننتظر إشارة انعكاس مؤكدة.';
     }
+
     const shortTermRec = {
       action: stAction,
       badge: stBadge,
       reason: stReason,
-      targetPrice: suggestedTarget.target1,
-      stopLoss: suggestedStopLoss
+      targetPrice: tradePlan.suggestedTarget.target1,
+      stopLoss: tradePlan.suggestedStopLoss,
     };
 
-    // Long-Term (1-3 years)
     let ltAction = 'احتفاظ استثماري (Hold)';
     let ltBadge = 'عادل';
     let ltReason = 'السهم يتداول بالقرب من قيمته العادلة الأساسية.';
-    if (fairValueUpsidePercent >= 20) {
+
+    if (fairValueConfidence === 'LOW' && fairValueUpsidePercent >= 15) {
+      ltAction = 'مراقبة / بيانات غير مكتملة (Watch)';
+      ltBadge = 'ثقة منخفضة';
+      ltReason = 'تقدير القيمة العادلة يعتمد على نطاق فني وليس أرباحاً مدققة. انتظر بيانات أساسية موثقة.';
+    } else if (fairValueUpsidePercent >= 20 && fairValueConfidence !== 'LOW') {
       ltAction = 'استثمار طويل الأجل (Strong Buy)';
       ltBadge = 'فرصة قيمة';
-      ltReason = 'السهم يتداول بخصم كبير عن قيمته العادلة، يمثل فرصة استثمارية ممتازة بناءً على الأساسيات.';
-    } else if (fairValueUpsidePercent >= 5) {
+      ltReason = 'السهم يتداول بخصم كبير عن قيمته العادلة الموثقة، يمثل فرصة استثمارية قوية.';
+    } else if (fairValueUpsidePercent >= 5 && fairValueConfidence !== 'LOW') {
       ltAction = 'تجميع استثماري (Accumulate)';
       ltBadge = 'أقل من القيمة';
       ltReason = 'السهم يتداول دون قيمته العادلة، يُنصح ببناء مراكز استثمارية تدريجياً.';
-    } else if (fairValueUpsidePercent <= -15) {
+    } else if (fairValueUpsidePercent <= -15 && fairValueConfidence !== 'LOW') {
       ltAction = 'تخفيف مراكز (Reduce)';
       ltBadge = 'مبالغة سعرية';
-      ltReason = 'السهم يتداول بعلاوة سعرية عالية فوق قيمته العادلة، يُنصح بجني الأرباح لتجنب التصحيح.';
+      ltReason = 'السهم يتداول بعلاوة سعرية عالية فوق قيمته العادلة، يُنصح بجني الأرباح.';
     }
+
     const longTermRec = {
       action: ltAction,
       badge: ltBadge,
       reason: ltReason,
-      targetPrice: fairValue
+      targetPrice: fairValue,
     };
+
+    // ─── 8. METADATA & OUTPUT ────────────────────────────────────────────────
+    const now = new Date();
+    const cairoDate = getCairoDateParts(now).dateStr.replace(/-/g, '');
+    const signalId = `${stock.symbol.toUpperCase()}_${cairoDate}_${signalType}`;
+    const ttlMs = (signalEngineConfig.alertHygiene.signalTtlHours || 24) * 3600 * 1000;
+    const expiresAt = new Date(now.getTime() + ttlMs).toISOString();
 
     const result: StockAnalysisResult = {
       quote: {
         ...quote,
         dividendYield: quote.dividendYield,
-        dividendPerShare: quote.dividendPerShare
+        dividendPerShare: quote.dividendPerShare,
       },
       indicators,
       signalType,
@@ -404,15 +455,28 @@ export class SignalDetectorService {
       fairValueConfidence,
       fairValueUpsidePercent,
       marketRegime,
-      suggestedEntry,
-      suggestedTarget,
-      suggestedStopLoss,
+      suggestedEntry: tradePlan.suggestedEntry,
+      suggestedTarget: tradePlan.suggestedTarget,
+      suggestedStopLoss: tradePlan.suggestedStopLoss,
       positionSizePercent,
-      riskRewardRatio,
-      timestamp: new Date(),
+      riskRewardRatio: tradePlan.riskRewardRatio,
+      riskRewardToTp2: tradePlan.riskRewardToTp2,
+      signalId,
+      signalConfidence,
+      dataCompletenessPercent,
+      pillarBreakdown,
+      activeVetoes,
+      expiresAt,
+      sectorContext,
+      fundamentalProvenance: indicators.fundamentalProvenance,
+      marketBreadthPercent,
+      catalystStatus,
+      newsSentimentScore,
+      investorFlowScore: investorFlowScore ?? undefined,
+      timestamp: now,
       fxSensitivity,
       devaluationAdjustment,
-      liquidityCapWarning,
+      liquidityCapWarning: vetoResult.liquidityCapWarning,
       intradaySignal,
       intradayScore,
       intradayReasons,
@@ -426,14 +490,12 @@ export class SignalDetectorService {
       longTermRec,
     };
 
-    // Log signal to history for backtesting
     this.logSignalHistory(result);
-
     return result;
   }
 
   // Compatibility method
-  analyzeStock(stock: StockMeta, quote: StockQuote, candles: any[]): StockAnalysisResult {
+  analyzeStock(stock: StockMeta, quote: StockQuote, _candles: any[]): StockAnalysisResult {
     const indicators: TechnicalIndicators = {
       rsi: 50,
       sma20: quote.currentPrice,

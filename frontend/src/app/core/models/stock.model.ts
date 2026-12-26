@@ -1,6 +1,55 @@
-export type SignalType = 'STRONG_BUY' | 'BUY' | 'NEUTRAL' | 'SELL' | 'STRONG_SELL';
+export type SignalType = 'STRONG_BUY' | 'BUY' | 'NEUTRAL' | 'TRIM' | 'SELL' | 'STRONG_SELL';
+export type SignalConfidence = 'HIGH' | 'MEDIUM' | 'LOW';
+export type MarketRegime = 'BULLISH' | 'NEUTRAL' | 'BEARISH' | 'UNKNOWN';
 export type ShariaTier = 'COMPLIANT' | 'MARGINAL' | 'NON_COMPLIANT' | 'UNDER_REVIEW';
 export type DataSource = 'tradingview' | 'investing' | 'yahoo' | 'eodhd' | 'mubasher' | 'egx_beta';
+
+export type SectorRotationPhase = 'ACCUMULATION' | 'MARKUP' | 'BASE_BUILDING' | 'DISTRIBUTION';
+export type CatalystEventType = 'EARNINGS' | 'EX_DIVIDEND' | 'RIGHTS_ISSUE' | 'SPLIT' | 'SUSPENDED' | 'DISCLOSURE';
+
+export interface CatalystStatus {
+  isSuspended: boolean;
+  inBlackoutWindow: boolean;
+  activeEvents: Array<{
+    type: CatalystEventType;
+    date: string;
+    description: string;
+    impact?: string;
+  }>;
+  catalystScore: number | null;
+}
+
+export interface SectorContext {
+  sectorKey: string;
+  nameAr?: string;
+  rotationPhase: SectorRotationPhase;
+  rotationScore: number; // 0..100
+  breadthAboveEma50Percent: number; // 0..100
+  liquiditySharePercent: number;
+  avgVolumeSurge: number;
+  inflowRank: number;
+  totalSectors: number;
+  perfW?: number;
+  perf1M?: number;
+  perf3M?: number;
+}
+
+export interface PillarScoreDetail {
+  score: number | null;
+  weight: number;
+  completeness: number;
+  reasons: string[];
+  missing: string[];
+}
+
+export interface PillarBreakdown {
+  trendStructure: PillarScoreDetail;
+  momentumTiming: PillarScoreDetail;
+  volumeLiquidity: PillarScoreDetail;
+  sectorRelativeStrength: PillarScoreDetail;
+  fundamentalValuation: PillarScoreDetail;
+  macroContext: PillarScoreDetail;
+}
 
 export interface StockQuote {
   symbol: string;
@@ -33,6 +82,40 @@ export interface TechnicalIndicators {
   resistance: number;
   volumeSpike: boolean;
   volumeRatio: number;
+  openPrice?: number;
+  ema20?: number;
+  ema50?: number;
+  ema200?: number;
+  sma200?: number;
+  ema20Weekly?: number;
+  sma50Weekly?: number;
+  rsiWeekly?: number;
+  adxPlusDi?: number;
+  adxMinusDi?: number;
+  stochK?: number;
+  stochD?: number;
+  roc?: number;
+  cmf?: number;
+  mfi?: number;
+  vwap?: number;
+  pivotMiddle?: number;
+  pivotS1?: number;
+  pivotS2?: number;
+  pivotR1?: number;
+  pivotR2?: number;
+  valueTraded?: number;
+  avgVolume10d?: number;
+  perfW?: number;
+  perf1M?: number;
+  perf3M?: number;
+  roe?: number;
+  debtToEquity?: number;
+  netMargin?: number;
+  operatingMargin?: number;
+  freeCashFlowTtm?: number;
+  revenueGrowthYoy?: number;
+  fundamentalProvenance?: string;
+  newsSentimentScore?: number;
 }
 
 export interface StockAnalysisResult {
@@ -44,7 +127,7 @@ export interface StockAnalysisResult {
   fairValue: number;
   fairValueConfidence: 'HIGH' | 'MEDIUM' | 'LOW';
   fairValueUpsidePercent: number;
-  marketRegime: 'BULLISH' | 'BEARISH' | 'UNKNOWN';
+  marketRegime: MarketRegime;
   isHalal?: boolean;
   shariaTier: ShariaTier;
   shariaStatusText: string;
@@ -62,10 +145,23 @@ export interface StockAnalysisResult {
   devaluationAdjustment?: number;
   liquidityCapWarning?: string;
   suggestedEntry: { min: number; max: number };
-  suggestedTarget: { target1: number; target2: number };
+  suggestedTarget: { target1: number; target2: number; target3?: number };
   suggestedStopLoss: number;
   positionSizePercent: number;
   riskRewardRatio: number;
+  riskRewardToTp2?: number;
+  signalId?: string;
+  signalConfidence?: SignalConfidence;
+  dataCompletenessPercent?: number;
+  pillarBreakdown?: PillarBreakdown;
+  activeVetoes?: string[];
+  expiresAt?: string;
+  sectorContext?: SectorContext;
+  fundamentalProvenance?: string;
+  marketBreadthPercent?: number;
+  catalystStatus?: CatalystStatus;
+  newsSentimentScore?: number;
+  investorFlowScore?: number;
   // Intraday (scalping/session) trading fields
   intradaySignal?: SignalType;
   intradayScore?: number;
@@ -146,7 +242,7 @@ export interface IntradayTrade {
   tp3?: number;
   entryTime: string;
   closeTime?: string;
-  status: 'OPEN' | 'CLOSED_TARGET_HIT' | 'CLOSED_STOP_LOSS_HIT';
+  status: 'OPEN' | 'CLOSED_TARGET_HIT' | 'CLOSED_STOP_LOSS_HIT' | 'CLOSED_EOD';
   closePrice?: number;
   pnlPercentage?: number;
 }

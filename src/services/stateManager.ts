@@ -1,16 +1,16 @@
 import fs from 'fs';
 import path from 'path';
 import { StockMeta, INITIAL_STOCKS } from '../constants/stocks';
-import { AlertState, SignalType } from '../types/stock';
+import { SignalType } from '../types/stock';
 import { logger } from './logger';
+import { SignalStore } from './signals/signalStore';
 
 export class StateManager {
   private watchlistFile: string;
   private subscribersFile: string;
   private watchlist: StockMeta[] = [];
   private subscribers: Set<string> = new Set();
-  private alertStates: Map<string, AlertState> = new Map();
-  private cooldownMs = 2 * 60 * 60 * 1000; // 2 hour cooldown per stock signal
+  private signalStore: SignalStore;
 
   constructor() {
     try {
@@ -22,6 +22,7 @@ export class StateManager {
       this.watchlistFile = path.join('/tmp', 'watchlist.json');
       this.subscribersFile = path.join('/tmp', 'subscribers.json');
     }
+    this.signalStore = new SignalStore();
     this.loadData();
   }
 
@@ -119,26 +120,21 @@ export class StateManager {
     return this.watchlist.find((s) => s.symbol.toUpperCase() === symbol.toUpperCase());
   }
 
-  public shouldSendAlert(symbol: string, currentSignal: SignalType, currentPrice: number): boolean {
-    if (currentSignal === 'NEUTRAL') return false;
-    const state = this.alertStates.get(symbol);
-    const now = Date.now();
-
-    if (!state) {
-      this.alertStates.set(symbol, { lastSignalType: currentSignal, lastAlertTime: now, lastPrice: currentPrice });
-      return true;
-    }
-
-    if (state.lastSignalType !== currentSignal) {
-      this.alertStates.set(symbol, { lastSignalType: currentSignal, lastAlertTime: now, lastPrice: currentPrice });
-      return true;
-    }
-
-    if (now - state.lastAlertTime > this.cooldownMs) {
-      this.alertStates.set(symbol, { lastSignalType: currentSignal, lastAlertTime: now, lastPrice: currentPrice });
-      return true;
-    }
-
-    return false;
+  public shouldSendAlert(
+    symbol: string,
+    currentSignal: SignalType,
+    currentPrice: number,
+    currentScore: number = 0,
+    signalId?: string,
+    expiresAt?: string
+  ): boolean {
+    return this.signalStore.shouldSendAlert(
+      symbol,
+      currentSignal,
+      currentPrice,
+      currentScore,
+      signalId,
+      expiresAt
+    );
   }
 }

@@ -1,5 +1,6 @@
 import { StockAnalysisResult, SignalType } from '../types/stock';
 import { ShariaComplianceInfo } from '../services/shariaService';
+import { formatCairoTimestamp } from '../services/signals/egxCalendar';
 
 export function getSignalEmoji(signal: SignalType): string {
   switch (signal) {
@@ -8,45 +9,123 @@ export function getSignalEmoji(signal: SignalType): string {
     case 'BUY':
       return '🟢 شراء (Buy)';
     case 'NEUTRAL':
-      return '🟡 محايد (Hold/Neutral)';
+      return '🟡 احتفاظ / مراقبة (Hold / Watch)';
+    case 'TRIM':
+      return '🟠 تخفيف جزئي (Trim / Partial Sell)';
     case 'SELL':
       return '🔴 بيع / جني أرباح (Sell)';
     case 'STRONG_SELL':
       return '🚨🔴 بيع قوي (Strong Sell)';
     default:
-      return '🟡 محايد';
+      return '🟡 احتفاظ / مراقبة';
   }
 }
 
+function formatPillarScore(label: string, score: number | null | undefined): string {
+  if (score === null || score === undefined) return `${label}: N/A`;
+  const icon = score >= 25 ? '🟢' : score <= -25 ? '🔴' : '🟡';
+  const sign = score > 0 ? '+' : '';
+  return `${icon} ${label}: <code>${sign}${score.toFixed(0)}</code>`;
+}
+
 export function formatSignalCard(analysis: StockAnalysisResult, shariaInfo?: ShariaComplianceInfo): string {
-  const { quote, indicators, signalType, signalScore, reasons, suggestedEntry, suggestedTarget, suggestedStopLoss, fairValue, fairValueConfidence, fairValueUpsidePercent, marketRegime, positionSizePercent, riskRewardRatio } = analysis;
+  const {
+    quote,
+    indicators,
+    signalType,
+    signalScore,
+    reasons,
+    suggestedEntry,
+    suggestedTarget,
+    suggestedStopLoss,
+    fairValue,
+    fairValueConfidence,
+    fairValueUpsidePercent,
+    marketRegime,
+    positionSizePercent,
+    riskRewardRatio,
+    riskRewardToTp2,
+    signalConfidence,
+    dataCompletenessPercent,
+    pillarBreakdown,
+    activeVetoes,
+    signalId,
+  } = analysis;
 
   const icon = quote.change >= 0 ? '📈' : '📉';
   const sign = quote.change >= 0 ? '+' : '';
   const upsideSign = fairValueUpsidePercent >= 0 ? '+' : '';
   const signalBadge = getSignalEmoji(signalType);
   const shariaBadge = shariaInfo ? shariaInfo.statusText : '🟢 متوافق شرعياً';
-  const confidenceBadge = fairValueConfidence === 'HIGH' ? '🟢 تقييم أرباح موثق (Fundamental PEG)' : '🟡 نطاق فني هيكلي (Fibonacci Range)';
-  const regimeBadge = marketRegime === 'BULLISH' ? '🟢 سوق صاعد (Bullish)' : marketRegime === 'BEARISH' ? '🔴 سوق هابط (Bearish)' : '🟡 مستقر';
+  const confidenceBadge = fairValueConfidence === 'HIGH' ? '🟢 تقييم أرباح موثق' : fairValueConfidence === 'MEDIUM' ? '🟡 تقييم متوسط الثقة' : '🟠 نطاق فني هيكلي';
+  const regimeBadge =
+    marketRegime === 'BULLISH'
+      ? '🟢 سوق صاعد (Risk-On)'
+      : marketRegime === 'BEARISH'
+      ? '🔴 سوق هابط (Risk-Off)'
+      : '🟡 سوق متوازن (Neutral)';
+
+  const signalConfLabel =
+    signalConfidence === 'HIGH' ? '🟢 عالية' : signalConfidence === 'MEDIUM' ? '🟡 متوسطة' : '🟠 منخفضة';
+  const compText = dataCompletenessPercent !== undefined ? ` | اكتمال: ${dataCompletenessPercent}%` : '';
 
   const macdStr = indicators.macd?.macd !== undefined ? `${indicators.macd.macd} (Signal: ${indicators.macd.signal})` : 'N/A';
-  const adxStr = indicators.adx !== undefined ? `${indicators.adx}` : '20';
+  const adxStr = indicators.adx !== undefined ? `${indicators.adx}` : 'N/A';
   const atrStr = indicators.atr !== undefined ? `${indicators.atr} ج.م` : 'N/A';
 
-  return `
-<b>${signalBadge}</b> (النتيجة: <code>${signalScore > 0 ? '+' : ''}${signalScore}</code>)
-<b>🌐 اتجاه مؤشر EGX30 العام:</b> ${regimeBadge}
-<b>🕌 موقف التوافق الشرعي:</b> ${shariaBadge}
+  const pillarsSection = pillarBreakdown
+    ? `\n<b>🧩 تفصيل الركائز الست (-100 إلى +100):</b>\n` +
+      `• ${formatPillarScore('الاتجاه', pillarBreakdown.trendStructure.score)} | ${formatPillarScore('الزخم', pillarBreakdown.momentumTiming.score)}\n` +
+      `• ${formatPillarScore('السيولة', pillarBreakdown.volumeLiquidity.score)} | ${formatPillarScore('القوة النسبية', pillarBreakdown.sectorRelativeStrength.score)}\n` +
+      `• ${formatPillarScore('الأساسيات', pillarBreakdown.fundamentalValuation.score)} | ${formatPillarScore('الماكرو', pillarBreakdown.macroContext.score)}\n`
+    : '';
 
-<b>📊 تقرير التحليل الفني والقيمة العادلة لسهم ${quote.nameAr} (${quote.symbol})</b>
+  const vetoesSection =
+    activeVetoes && activeVetoes.length > 0
+      ? `\n<b>🛡️ ضوابط المخاطر المفعلة:</b> <code>${activeVetoes.join(', ')}</code>\n`
+      : '';
+  const catalystLine =
+    analysis.catalystStatus?.isSuspended
+      ? `\n<b>⛔ تنبيه تداول:</b> السهم موقوف عن التداول حالياً.\n`
+      : analysis.catalystStatus?.inBlackoutWindow
+      ? `\n<b>📅 حدث جوهري قريب:</b> ${analysis.catalystStatus.activeEvents[0]?.description || 'فترة حظر أرباح/توزيعات'}\n`
+      : '';
+
+  const tp3Line =
+    suggestedTarget.target3 !== undefined
+      ? `• 🏆 <b>الهدف الثالث (Target 3):</b> <code>${suggestedTarget.target3} ج.م</code>\n`
+      : '';
+
+  const rr2Text = riskRewardToTp2 !== undefined ? ` (TP2: <code>1:${riskRewardToTp2}</code>)` : '';
+  const idFooter = signalId ? ` | ID: <code>${signalId}</code>` : '';
+  const provLine = analysis.fundamentalProvenance ? ` | المصدر: <i>${analysis.fundamentalProvenance}</i>` : '';
+  const sectorLine = analysis.sectorContext
+    ? `\n<b>🔄 تدوير القطاع (${analysis.sectorContext.nameAr || analysis.sectorContext.sectorKey}):</b> ${
+        analysis.sectorContext.rotationPhase === 'ACCUMULATION'
+          ? '🎯 تجميع صامت'
+          : analysis.sectorContext.rotationPhase === 'MARKUP'
+          ? '🚀 انطلاق وزخم'
+          : analysis.sectorContext.rotationPhase === 'DISTRIBUTION'
+          ? '⚠️ تشبع وجني أرباح'
+          : '💤 بناء قاعدة'
+      } | اتساع: <code>${analysis.sectorContext.breadthAboveEma50Percent}%</code> | ترتيب السيولة: <code>#${analysis.sectorContext.inflowRank}/${analysis.sectorContext.totalSectors}</code>`
+    : '';
+
+  return `
+<b>${signalBadge}</b> (النتيجة: <code>${signalScore > 0 ? '+' : ''}${signalScore}/100</code>)
+<b>🎯 الثقة في الإشارة:</b> ${signalConfLabel}${compText}
+<b>🌐 اتجاه السوق العام (EGX30/70):</b> ${regimeBadge}
+<b>🕌 موقف التوافق الشرعي:</b> ${shariaBadge}${sectorLine}
+
+<b>📊 تقرير التحليل متعدد العوامل لسهم ${quote.nameAr} (${quote.symbol})</b>
 
 💵 <b>السعر اللحظي:</b> <code>${quote.currentPrice} ج.م</code> (${icon} ${sign}${quote.changePercent}%)
-💎 <b>القيمة العادلة (Fair Value):</b> <code>${fairValue} ج.م</code> [${confidenceBadge}] (نمو متوقع <b>${upsideSign}${fairValueUpsidePercent}%</b>)
-📊 <b>مؤشر القوة النسبية RSI (14):</b> <code>${indicators.rsi}</code>
-📉 <b>مؤشر MACD:</b> <code>${macdStr}</code> | 📈 <b>قوة الاتجاه ADX:</b> <code>${adxStr}</code> | ⚡ <b>التذبذب ATR:</b> <code>${atrStr}</code>
+💎 <b>القيمة العادلة (Fair Value):</b> <code>${fairValue} ج.م</code> [${confidenceBadge}]${provLine} (فارق <b>${upsideSign}${fairValueUpsidePercent}%</b>)
+📊 <b>مؤشر RSI (14):</b> <code>${indicators.rsi}</code> | 📉 <b>MACD:</b> <code>${macdStr}</code>
+📈 <b>ADX:</b> <code>${adxStr}</code> | ⚡ <b>ATR:</b> <code>${atrStr}</code>
 🔹 <b>المتوسطات:</b> SMA20: <code>${indicators.sma20}</code> | SMA50: <code>${indicators.sma50}</code>
-🛡️ <b>الدعم الحسابي:</b> <code>${indicators.support} ج.م</code> | 🛡️ <b>المقاومة الحسابية:</b> <code>${indicators.resistance} ج.م</code>
-
+🛡️ <b>الدعم الهيكلي:</b> <code>${indicators.support} ج.م</code> | 🛡️ <b>المقاومة الهيكلية:</b> <code>${indicators.resistance} ج.م</code>
+${pillarsSection}${vetoesSection}${catalystLine}
 <b>💡 أسباب التوصية:</b>
 ${reasons.map((r) => `• ${r}`).join('\n')}
 
@@ -54,13 +133,13 @@ ${reasons.map((r) => `• ${r}`).join('\n')}
 🎯 <b>خطة التداول ونسبة المخاطرة (Trading & Risk Plan):</b>
 • 📥 <b>نطاق الدخول الآمن:</b> <code>${suggestedEntry.min} - ${suggestedEntry.max} ج.م</code>
 • 🎯 <b>الهدف الأول (Target 1):</b> <code>${suggestedTarget.target1} ج.م</code>
-• 🚀 <b>الهدف الثاني (القيمة العادلة):</b> <code>${suggestedTarget.target2} ج.م</code>
-• 🛑 <b>موقف الخسارة (Stop Loss):</b> <code>${suggestedStopLoss} ج.م</code>
-• 💰 <b>حجم المحفظة المقترح (Position Size):</b> <code>${positionSizePercent}%</code> من إجمالي المحفظة
-• ⚖️ <b>نسبة العائد للمخاطرة (Risk/Reward):</b> <code>1:${riskRewardRatio}</code>
+• 🚀 <b>الهدف الثاني (Target 2):</b> <code>${suggestedTarget.target2} ج.م</code>
+${tp3Line}• 🛑 <b>وقف الخسارة (Stop Loss):</b> <code>${suggestedStopLoss} ج.م</code>
+• 💰 <b>حجم المحفظة المقترح:</b> <code>${positionSizePercent}%</code> من إجمالي المحفظة
+• ⚖️ <b>نسبة العائد للمخاطرة (Risk/Reward):</b> <code>1:${riskRewardRatio}</code>${rr2Text}
 
-⚠️ <i>إخلاء مسؤولية: القيمة العادلة تقدير رقمي وليست توصية استثمارية ملزمة. رأس المال المستثمر في خطر. الفحص الشرعي آلي ولا يغني عن استشارة هيئة شريعة معتمدة.</i>
-⏰ <i>توقيت الفحص: ${new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })}</i>
+⚠️ <i>إخلاء مسؤولية: التحليل رقمي آلي وليس توصية استثمارية ملزمة. رأس المال المستثمر في خطر. الفحص الشرعي آلي ولا يغني عن استشارة هيئة شريعة معتمدة.</i>
+⏰ <i>توقيت الفحص: ${formatCairoTimestamp(analysis.timestamp ? new Date(analysis.timestamp) : new Date())}${idFooter}</i>
 `.trim();
 }
 

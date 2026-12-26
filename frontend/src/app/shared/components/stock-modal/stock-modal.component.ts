@@ -21,16 +21,74 @@ import { StockAnalysisResult, SignalType } from '../../../core/models/stock.mode
       <div *ngIf="stock" class="space-y-6 text-gray-200 py-2">
         <!-- Stock Title Banner & Sharia Compliance -->
         <div class="flex flex-wrap items-center justify-between gap-3 bg-darkCard/90 p-4 rounded-2xl border border-darkBorder">
-          <div class="flex items-center gap-3">
+          <div class="flex flex-wrap items-center gap-2.5">
             <span [class]="getSignalBadgeClass(stock.signalType)" class="px-3.5 py-1.5 rounded-full text-xs font-black shadow-md">
               {{ getSignalLabel(stock.signalType) }}
             </span>
-            <span class="text-xs font-bold text-gray-400">تقييم الإشارة: {{ stock.signalScore > 0 ? '+' : '' }}{{ stock.signalScore }}</span>
+            <span class="text-xs font-bold text-gray-300">الدرجة: {{ stock.signalScore > 0 ? '+' : '' }}{{ stock.signalScore }}/100</span>
+            <span *ngIf="stock.signalConfidence"
+                  [class]="stock.signalConfidence === 'HIGH' ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' : (stock.signalConfidence === 'MEDIUM' ? 'bg-amber-500/15 text-amber-300 border-amber-500/30' : 'bg-gray-500/15 text-gray-300 border-gray-500/30')"
+                  class="px-2.5 py-1 rounded-full text-[11px] font-bold border">
+              ثقة: {{ getConfidenceLabel(stock.signalConfidence) }}<span *ngIf="stock.dataCompletenessPercent !== undefined"> ({{ stock.dataCompletenessPercent }}%)</span>
+            </span>
+            <span *ngIf="stock.marketRegime && stock.marketRegime !== 'UNKNOWN'"
+                  [class]="stock.marketRegime === 'BULLISH' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25' : (stock.marketRegime === 'BEARISH' ? 'bg-rose-500/10 text-rose-300 border-rose-500/25' : 'bg-amber-500/10 text-amber-300 border-amber-500/25')"
+                  class="px-2.5 py-1 rounded-full text-[11px] font-bold border">
+              {{ stock.marketRegime === 'BULLISH' ? '🟢 Risk-On' : (stock.marketRegime === 'BEARISH' ? '🔴 Risk-Off' : '🟡 Neutral') }}
+            </span>
           </div>
 
           <div class="text-xs font-extrabold text-emeraldAccent bg-emeraldAccent/10 px-3.5 py-1.5 rounded-full border border-emeraldAccent/30 flex items-center gap-1.5">
             <span class="w-2 h-2 rounded-full bg-emeraldAccent animate-pulse"></span>
             {{ stock.shariaStatusText || '🟢 متوافق مع أحكام الشريعة الإسلامية' }}
+          </div>
+        </div>
+
+        <!-- 🧩 SECTION 0: بطاقة تقييم الركائز الست وتدوير القطاع (6-Pillar Scorecard) -->
+        <div *ngIf="stock.pillarBreakdown" class="glass-card p-5 rounded-3xl border border-indigo-500/30 bg-gradient-to-br from-indigo-500/5 via-darkCard to-darkBg space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-darkBorder pb-3">
+            <h3 class="text-base font-black text-indigo-300 flex items-center gap-2">
+              <i class="pi pi-th-large text-indigo-400 text-lg"></i> بطاقة تقييم الركائز الست (-100 إلى +100)
+            </h3>
+            <span *ngIf="stock.dataCompletenessPercent !== undefined" class="text-[11px] text-gray-400 font-bold">
+              اكتمال البيانات: <strong class="text-white">{{ stock.dataCompletenessPercent }}%</strong>
+            </span>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            <div *ngFor="let p of getPillarCards(stock)" class="bg-darkBg/80 p-3 rounded-2xl border border-darkBorder space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-bold text-gray-200">{{ p.label }} <small class="text-gray-500 font-normal">({{ p.weight }}%)</small></span>
+                <strong [class]="getPillarColorClass(p.score)" class="text-sm font-black">
+                  {{ p.score === null ? 'N/A' : (p.score > 0 ? '+' : '') + p.score }}
+                </strong>
+              </div>
+              <div class="w-full h-1.5 bg-darkCard rounded-full overflow-hidden">
+                <div [class]="getPillarBarClass(p.score)" [style.width.%]="getPillarBarWidth(p.score)" class="h-full rounded-full transition-all"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sector Rotation Strip -->
+          <div *ngIf="stock.sectorContext" class="flex flex-wrap items-center justify-between gap-2 bg-darkBg/60 px-3.5 py-2.5 rounded-xl border border-darkBorder text-xs">
+            <div class="flex items-center gap-2">
+              <span class="text-indigo-300 font-black">🔄 {{ stock.sectorContext.nameAr || stock.sectorContext.sectorKey }}</span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/15 text-indigo-200 border border-indigo-500/30">
+                {{ getSectorPhaseLabel(stock.sectorContext.rotationPhase) }}
+              </span>
+            </div>
+            <div class="flex items-center gap-3 text-[11px] text-gray-300 font-semibold">
+              <span>اتساع: <strong class="text-white">{{ stock.sectorContext.breadthAboveEma50Percent }}%</strong> &gt; EMA50</span>
+              <span>ترتيب السيولة: <strong class="text-cyanAccent">#{{ stock.sectorContext.inflowRank }}/{{ stock.sectorContext.totalSectors }}</strong></span>
+            </div>
+          </div>
+
+          <!-- Active Risk Vetoes Strip -->
+          <div *ngIf="stock.activeVetoes && stock.activeVetoes.length > 0" class="flex flex-wrap items-center gap-2 pt-1">
+            <span class="text-[11px] font-bold text-amber-300">🛡️ ضوابط المخاطر المفعلة:</span>
+            <span *ngFor="let v of stock.activeVetoes" class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-200 border border-amber-500/30">
+              {{ getVetoLabel(v) }}
+            </span>
           </div>
         </div>
 
@@ -40,7 +98,12 @@ import { StockAnalysisResult, SignalType } from '../../../core/models/stock.mode
             <h3 class="text-base font-black text-emeraldAccent flex items-center gap-2">
               <i class="pi pi-chart-bar text-emeraldAccent text-lg"></i> 1. التحليل المالي والتقييم العادل (Financial Valuation)
             </h3>
-            <span class="text-xs text-gray-400">ثقة التقييم: <strong>{{ stock.fairValueConfidence === 'HIGH' ? 'عالية (ربحية نمو)' : 'متوسطة (تاريخية)' }}</strong></span>
+            <div class="flex flex-wrap items-center gap-2">
+              <span *ngIf="stock.fundamentalProvenance" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                {{ stock.fundamentalProvenance }}
+              </span>
+              <span class="text-xs text-gray-400">ثقة التقييم: <strong>{{ stock.fairValueConfidence === 'HIGH' ? 'عالية (ربحية نمو)' : (stock.fairValueConfidence === 'MEDIUM' ? 'متوسطة' : 'منخفضة (نطاق فني)') }}</strong></span>
+            </div>
           </div>
 
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -199,11 +262,18 @@ import { StockAnalysisResult, SignalType } from '../../../core/models/stock.mode
               <span class="text-[11px] text-gray-400 block">إدارة مخاطر متوازنة وعدم تركيز المحفظة</span>
             </div>
 
+            <!-- Target 3 (Stretch) -->
+            <div *ngIf="stock.suggestedTarget.target3" class="bg-darkBg/80 p-3.5 rounded-2xl border border-darkBorder space-y-1">
+              <span class="text-gray-400 block font-bold">🏆 الهدف الثالث (Target 3 الممتد):</span>
+              <strong class="text-cyanAccent text-base font-black">{{ stock.suggestedTarget.target3 }} ج.م</strong>
+              <span class="text-[11px] text-cyan-300 block">{{ getPercentDiff(stock.suggestedTarget.target3, stock.quote.currentPrice) >= 0 ? '+' : '' }}{{ getPercentDiff(stock.suggestedTarget.target3, stock.quote.currentPrice) }}% من السعر الحالي</span>
+            </div>
+
             <!-- Risk/Reward Ratio -->
             <div class="bg-darkBg/80 p-3.5 rounded-2xl border border-darkBorder space-y-1">
               <span class="text-gray-400 block font-bold">⚖️ نسبة العائد مقابل المخاطرة:</span>
-              <strong class="text-cyanAccent text-base font-black">1 : {{ stock.riskRewardRatio }}</strong>
-              <span class="text-[11px] text-gray-400 block">مقابل كل 1 جنيه مخاطرة يتوقع {{ stock.riskRewardRatio }} ج.م ربح</span>
+              <strong class="text-cyanAccent text-base font-black">1 : {{ stock.riskRewardRatio }}<span *ngIf="stock.riskRewardToTp2" class="text-xs font-bold text-gray-300 mr-1.5">(TP2: 1:{{ stock.riskRewardToTp2 }})</span></strong>
+              <span class="text-[11px] text-gray-400 block">مقابل كل 1 جنيه مخاطرة يتوقع {{ stock.riskRewardRatio }} ج.م عند TP1</span>
             </div>
           </div>
 
@@ -889,6 +959,7 @@ export class StockModalComponent implements OnChanges {
       case 'STRONG_BUY': return '🚀 شراء قوي جداً';
       case 'BUY': return '🟢 شراء';
       case 'NEUTRAL': return '🟡 محايد / مراقبة';
+      case 'TRIM': return '🟠 تخفيف جزئي';
       case 'SELL': return '🔴 بيع';
       case 'STRONG_SELL': return '🚨 بيع قوي';
       default: return '🟡 محايد';
@@ -900,6 +971,7 @@ export class StockModalComponent implements OnChanges {
       case 'STRONG_BUY': return 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40';
       case 'BUY': return 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/20';
       case 'NEUTRAL': return 'bg-amber-500/15 text-amber-300 border border-amber-500/20';
+      case 'TRIM': return 'bg-orange-500/15 text-orange-300 border border-orange-500/25';
       case 'SELL': return 'bg-rose-500/15 text-rose-300 border border-rose-500/20';
       case 'STRONG_SELL': return 'bg-rose-500/25 text-rose-200 border border-rose-500/40';
       default: return 'bg-amber-500/15 text-amber-300 border border-amber-500/20';
@@ -912,6 +984,7 @@ export class StockModalComponent implements OnChanges {
       case 'STRONG_BUY': return '🚀 شراء قوي';
       case 'BUY': return '🟢 شراء';
       case 'NEUTRAL': return '🟡 محايد';
+      case 'TRIM': return '🟠 تخفيف جزئي';
       case 'SELL': return '🔴 بيع';
       case 'STRONG_SELL': return '🚨 بيع قوي';
       default: return '🟡 محايد';
@@ -923,6 +996,7 @@ export class StockModalComponent implements OnChanges {
       case 'STRONG_BUY': return 'bg-orange-500/20 text-orange-300 border border-orange-500/30';
       case 'BUY': return 'bg-orange-500/15 text-orange-400 border border-orange-500/20';
       case 'NEUTRAL': return 'bg-amber-500/15 text-amber-300 border border-amber-500/20';
+      case 'TRIM': return 'bg-orange-500/15 text-orange-300 border border-orange-500/25';
       case 'SELL': return 'bg-rose-500/15 text-rose-300 border border-rose-500/20';
       case 'STRONG_SELL': return 'bg-rose-500/25 text-rose-200 border border-rose-500/40';
       default: return 'bg-amber-500/15 text-amber-300 border border-amber-500/20';
@@ -948,5 +1022,70 @@ export class StockModalComponent implements OnChanges {
   getPercentDiff(target: number, price: number): number {
     if (!price || price === 0) return 0;
     return Number((((target - price) / price) * 100).toFixed(1));
+  }
+
+  getPillarCards(stock: StockAnalysisResult): Array<{ label: string; weight: number; score: number | null }> {
+    const pb = stock.pillarBreakdown;
+    if (!pb) return [];
+    return [
+      { label: 'الاتجاه والهيكل', weight: 25, score: pb.trendStructure.score },
+      { label: 'الزخم والتوقيت', weight: 15, score: pb.momentumTiming.score },
+      { label: 'السيولة والتدفق', weight: 20, score: pb.volumeLiquidity.score },
+      { label: 'تدوير القطاع وRS', weight: 15, score: pb.sectorRelativeStrength.score },
+      { label: 'الأساسيات والتقييم', weight: 15, score: pb.fundamentalValuation.score },
+      { label: 'الماكرو والصرف', weight: 10, score: pb.macroContext.score },
+    ];
+  }
+
+  getPillarColorClass(score: number | null): string {
+    if (score === null) return 'text-gray-500';
+    if (score >= 25) return 'text-emerald-400';
+    if (score <= -25) return 'text-rose-400';
+    return 'text-amber-300';
+  }
+
+  getPillarBarClass(score: number | null): string {
+    if (score === null) return 'bg-gray-600';
+    if (score >= 25) return 'bg-emerald-500';
+    if (score <= -25) return 'bg-rose-500';
+    return 'bg-amber-400';
+  }
+
+  getPillarBarWidth(score: number | null): number {
+    if (score === null) return 0;
+    return Math.max(5, Math.min(100, Math.round((score + 100) / 2)));
+  }
+
+  getSectorPhaseLabel(phase: string): string {
+    switch (phase) {
+      case 'ACCUMULATION': return '🎯 تجميع صامت';
+      case 'MARKUP': return '🚀 انطلاق وزخم';
+      case 'DISTRIBUTION': return '⚠️ تشبع وجني أرباح';
+      default: return '💤 بناء قاعدة';
+    }
+  }
+
+  getConfidenceLabel(conf: string): string {
+    switch (conf) {
+      case 'HIGH': return 'عالية';
+      case 'MEDIUM': return 'متوسطة';
+      default: return 'منخفضة';
+    }
+  }
+
+  getVetoLabel(code: string): string {
+    const map: Record<string, string> = {
+      INVALID_OR_STALE_DATA: 'بيانات غير صالحة/قديمة',
+      LOW_LIQUIDITY_VETO: 'حظر سيولة منخفضة جداً',
+      MEDIUM_LOW_LIQUIDITY: 'سيولة متوسطة-منخفضة (سقف مركز)',
+      EGX_LIMIT_LOCKED: 'قيد الحد السعري (Limit Lock)',
+      ABNORMAL_VOLATILITY: 'تذبذب مرتفع جداً (ATR)',
+      EXTREME_GAP: 'فجوة افتتاحية كبيرة',
+      INSUFFICIENT_RR: 'عائد/مخاطرة غير كافٍ',
+      RISK_OFF_REGIME_CAP: 'سقف مخاطرة (سوق هابط Risk-Off)',
+      SUSPENDED_VETO: 'السهم موقوف عن التداول',
+      CATALYST_BLACKOUT: 'فترة حظر حدث جوهري (أرباح/كوبون)',
+    };
+    return map[code] || code;
   }
 }
