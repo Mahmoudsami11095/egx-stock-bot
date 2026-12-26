@@ -46,6 +46,7 @@ export interface PillarBreakdown {
   trendStructure: PillarScoreDetail;
   momentumTiming: PillarScoreDetail;
   volumeLiquidity: PillarScoreDetail;
+  sectorLiquidity: PillarScoreDetail;
   sectorRelativeStrength: PillarScoreDetail;
   fundamentalValuation: PillarScoreDetail;
   macroContext: PillarScoreDetail;
@@ -91,6 +92,11 @@ export interface SectorContext {
   avgVolumeSurge: number;
   inflowRank: number;
   totalSectors: number;
+  totalTurnoverEgp?: number;
+  turnoverRatio?: number;        // Value-weighted sector turnover / 10d avg sector turnover
+  directionalFlowRatio?: number; // (upTurnover - downTurnover) / totalSectorTurnover in [-1, +1]
+  avgPriceChange?: number;
+  stocksCount?: number;
   perfW?: number;
   perf1M?: number;
   perf3M?: number;
@@ -113,6 +119,7 @@ export interface BenchmarkContext {
   sectors?: Record<string, SectorContext>;
   marketBreadthAbove50Percent?: number;
   investorFlows?: InvestorFlowData;
+  evaluationTime?: Date;
   weightOverrides?: Partial<Record<keyof PillarBreakdown, number>>;
   thresholdOverrides?: {
     buy?: number;
@@ -184,6 +191,35 @@ export interface TechnicalIndicators {
   revenueGrowthYoy?: number;
   fundamentalProvenance?: string;
   newsSentimentScore?: number;
+  // Multi-timeframe intraday (15m/60m) & weekly (1W) indicators
+  rsi15m?: number;
+  macd15m?: number;
+  macdSignal15m?: number;
+  ema20_15m?: number;
+  ema20_60m?: number;
+  atr15m?: number;
+  ema10Weekly?: number;
+  macdWeekly?: number;
+  macdSignalWeekly?: number;
+  atrWeekly?: number;
+  adxWeekly?: number;
+}
+
+export interface WeeklyRecommendation {
+  signal: SignalType;
+  score: number; // -100..+100
+  confidence: SignalConfidence;
+  action: string;
+  badge: string;
+  horizonLabel: string; // '1 - 4 أسابيع'
+  entryZone: { min: number; max: number };
+  target1: number;
+  target2: number;
+  stopLoss: number;
+  riskRewardRatio: number;
+  riskRewardToTp2: number;
+  reasons: string[];
+  activeVetoes: string[];
 }
 
 export interface StockAnalysisResult {
@@ -238,6 +274,12 @@ export interface StockAnalysisResult {
   intradayTp1?: number;
   intradayTp2?: number;
   intradayTp3?: number;
+  intradayRvol?: number;
+  intradayRiskReward?: number;
+  intradayLateSessionWarning?: boolean;
+
+  // Weekly (1 - 4 weeks) swing recommendation
+  weeklyRec?: WeeklyRecommendation;
 
   // Professional Strategic Recommendations
   shortTermRec?: {

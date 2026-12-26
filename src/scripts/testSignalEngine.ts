@@ -8,15 +8,20 @@ import { SignalStore } from '../services/signals/signalStore';
 import { isEgxAfterClose, isEgxMarketOpen, isEgxTradingDay } from '../services/signals/egxCalendar';
 import {
   applyHardVetoes,
+  computeIntradayRecommendation,
   computeInvestorFlowScore,
   computeStructuralTradePlan,
+  computeWeeklyRecommendation,
   evaluateCatalystStatus,
+  getEgxSessionProgress,
   loadStockasticLive,
+  PILLAR_WEIGHTS,
   resolveCanonicalSector,
   resolveEnrichedFundamentals,
   scoreMacroContext,
   scoreNewsSnippetsSentiment,
   scoreSectorAndRelativeStrength,
+  scoreSectorLiquidity,
   scoreVolumeAndLiquidity,
 } from '../services/signals';
 import { buildCompositeBenchmark, runBacktestOnCandles, runPillarAblation, runWalkForwardBacktest } from '../backtest/egxBacktester';
@@ -538,7 +543,7 @@ async function runTests(): Promise<void> {
     assert.ok(wf.full.maxDrawdownPercent >= 0);
 
     const abl = runPillarAblation(sampleStock, candles, { warmupBars: 60, maxHoldingBars: 15 });
-    assert.strictEqual(abl.ablations.length, 6, 'Expected 6 ablation rows (one per pillar)');
+    assert.strictEqual(abl.ablations.length, 7, 'Expected 7 ablation rows (one per pillar)');
   });
 
   // 20. Phase 3: Shadow telemetry summary
@@ -604,10 +609,391 @@ async function runTests(): Promise<void> {
     assert.ok(rep.barsEvaluated >= 25);
   });
 
+  // 22. 7-pillar weight sum & directional scoreSectorLiquidity behavior
+  await test('22. PILLAR_WEIGHTS sums to 1.00 and scoreSectorLiquidity is direction-aware', () => {
+    const sum = Object.values(PILLAR_WEIGHTS).reduce((a, b) => a + b, 0);
+    assert.ok(Math.abs(sum - 1.0) < 1e-6, `Expected weights to sum to 1.0, got ${sum}`);
+    assert.strictEqual(PILLAR_WEIGHTS.volumeLiquidity, 0.16);
+    assert.strictEqual(PILLAR_WEIGHTS.sectorLiquidity, 0.10);
+
+    const bullLeading: SectorContext = {
+      sectorKey: 'Banks',
+      nameAr: 'البنوك',
+      rotationPhase: 'MARKUP',
+      rotationScore: 85,
+      breadthAboveEma50Percent: 80,
+      liquiditySharePercent: 25,
+      avgVolumeSurge: 1.9,
+      turnoverRatio: 1.95,
+      directionalFlowRatio: 0.72,
+      avgPriceChange: 2.1,
+      inflowRank: 1,
+      totalSectors: 12,
+    };
+    const bearDumpTopRank: SectorContext = {
+      sectorKey: 'Banks',
+      nameAr: 'البنوك',
+      rotationPhase: 'DISTRIBUTION',
+      rotationScore: 20,
+      breadthAboveEma50Percent: 20,
+      liquiditySharePercent: 24,
+      avgVolumeSurge: 1.95,
+      turnoverRatio: 2.0,
+      directionalFlowRatio: -0.75,
+      avgPriceChange: -2.8,
+      inflowRank: 1,
+      totalSectors: 12,
+    };
+    const neglectedBottom: SectorContext = {
+      sectorKey: 'Utilities',
+      nameAr: 'المرافق',
+      rotationPhase: 'BASE_BUILDING',
+      rotationScore: 25,
+      breadthAboveEma50Percent: 40,
+      liquiditySharePercent: 0.8,
+      avgVolumeSurge: 0.55,
+      turnoverRatio: 0.55,
+      directionalFlowRatio: 0.0,
+      avgPriceChange: 0.0,
+      inflowRank: 12,
+      totalSectors: 12,
+    };
+
+    const sBull = scoreSectorLiquidity(bullLeading);
+    const sDump = scoreSectorLiquidity(bearDumpTopRank);
+    const sDead = scoreSectorLiquidity(neglectedBottom);
+    const sMissing = scoreSectorLiquidity(undefined);
+
+    assert.ok(sBull.score !== null && sBull.score > 50, `Expected bullish sectorLiquidity > 50, got ${sBull.score}`);
+    assert.ok(sDump.score !== null && sDump.score < -50, `Expected high-volume sector dump < -50, got ${sDump.score}`);
+    assert.ok(sDead.score !== null && sDead.score < -15, `Expected neglected bottom sector < -15, got ${sDead.score}`);
+    assert.strictEqual(sMissing.score, null);
+    assert.strictEqual(sMissing.completeness, 0);
+  });
+
+  // 23. Main signal recommendation incorporates sectorLiquidity pillar & renormalizes when absent
+  await test('23. Main signal reflects sectorLiquidity pillar (10%) alongside volumeLiquidity (16%)', () => {
+    const bullCtx: BenchmarkContext = {
+      ...bullBenchmark,
+      sectors: {
+        Banks: {
+          sectorKey: 'Banks',
+          nameAr: 'البنوك',
+          rotationPhase: 'ACCUMULATION',
+          rotationScore: 80,
+          breadthAboveEma50Percent: 75,
+          liquiditySharePercent: 24,
+          avgVolumeSurge: 1.8,
+          turnoverRatio: 1.9,
+          directionalFlowRatio: 0.7,
+          avgPriceChange: 1.8,
+          inflowRank: 1,
+          totalSectors: 12,
+        },
+      },
+    };
+    const bearCtx: BenchmarkContext = {
+      ...bullBenchmark,
+      sectors: {
+        Banks: {
+          sectorKey: 'Banks',
+          nameAr: 'البنوك',
+          rotationPhase: 'DISTRIBUTION',
+          rotationScore: 20,
+          breadthAboveEma50Percent: 20,
+          liquiditySharePercent: 24,
+          avgVolumeSurge: 1.8,
+          turnoverRatio: 1.9,
+          directionalFlowRatio: -0.7,
+          avgPriceChange: -2.2,
+          inflowRank: 1,
+          totalSectors: 12,
+        },
+      },
+    };
+
+    const rBull = detector.analyzeStockWithIndicators(sampleStock, makeQuote(), makeIndicators(), 130, 'HIGH', 'BULLISH', bullCtx);
+    const rBear = detector.analyzeStockWithIndicators(sampleStock, makeQuote(), makeIndicators(), 130, 'HIGH', 'BULLISH', bearCtx);
+    const rNone = detector.analyzeStockWithIndicators(sampleStock, makeQuote(), makeIndicators(), 130, 'HIGH', 'BULLISH', bullBenchmark);
+
+    assert.strictEqual(rBull.pillarBreakdown?.volumeLiquidity.weight, 0.16);
+    assert.strictEqual(rBull.pillarBreakdown?.sectorLiquidity.weight, 0.10);
+    assert.ok((rBull.pillarBreakdown?.sectorLiquidity.score ?? 0) > 50);
+    assert.ok((rBear.pillarBreakdown?.sectorLiquidity.score ?? 0) < -50);
+    assert.ok(rBull.signalScore > rBear.signalScore, `Expected bull signalScore (${rBull.signalScore}) > bear (${rBear.signalScore})`);
+    assert.strictEqual(rNone.pillarBreakdown?.sectorLiquidity.score, null);
+    assert.ok(Number.isFinite(rNone.signalScore));
+  });
+
+  // 24. Intraday recommendation adjusts score, signal, and reasons for sector liquidity
+  await test('24. Intraday scalping score and signal respond to strong sector liquidity inflow/outflow', () => {
+    // At 11:30 Cairo (90/270 = 0.333 progress), volumeRatio=0.33 => pace-adjusted intradayRvol ≈ 0.99 (normal pace, 0 pts).
+    // Base borderline intraday setup: price (100) > pivot/vwap (99) => +1.0, normal pace => 0, neutral RSI (50) => 0, no MACD => 0.
+    // Without sector liquidity: intradayScore = +1.0 (BUY).
+    // With strong inflow (+0.75): +1.75 (BUY, higher score + Arabic reason).
+    // With heavy outflow (-0.75): +0.25 (downgraded to NEUTRAL!).
+    const baseQuote = makeQuote({ currentPrice: 100, changePercent: 0.1, dayHigh: 101, dayLow: 98, previousClose: 99.9 });
+    const baseInd = makeIndicators({
+      rsi: 50,
+      macd: undefined,
+      volumeRatio: 0.33,
+      volumeSpike: false,
+      vwap: 99,
+      pivotMiddle: 99,
+    });
+
+    const midSessionTime = new Date('2026-12-27T09:30:00Z'); // 11:30 Cairo Sunday
+    const inflowCtx: BenchmarkContext = {
+      ...bullBenchmark,
+      evaluationTime: midSessionTime,
+      sectors: {
+        Banks: {
+          sectorKey: 'Banks',
+          nameAr: 'البنوك',
+          rotationPhase: 'MARKUP',
+          rotationScore: 85,
+          breadthAboveEma50Percent: 75,
+          liquiditySharePercent: 26,
+          avgVolumeSurge: 1.9,
+          turnoverRatio: 1.9,
+          directionalFlowRatio: 0.75,
+          avgPriceChange: 2.0,
+          inflowRank: 1,
+          totalSectors: 12,
+        },
+      },
+    };
+    const outflowCtx: BenchmarkContext = {
+      ...bullBenchmark,
+      evaluationTime: midSessionTime,
+      sectors: {
+        Banks: {
+          sectorKey: 'Banks',
+          nameAr: 'البنوك',
+          rotationPhase: 'DISTRIBUTION',
+          rotationScore: 15,
+          breadthAboveEma50Percent: 18,
+          liquiditySharePercent: 22,
+          avgVolumeSurge: 1.9,
+          turnoverRatio: 1.9,
+          directionalFlowRatio: -0.75,
+          avgPriceChange: -2.5,
+          inflowRank: 1,
+          totalSectors: 12,
+        },
+      },
+    };
+
+    const rBase = detector.analyzeStockWithIndicators(sampleStock, baseQuote, baseInd, 120, 'HIGH', 'BULLISH', { ...bullBenchmark, evaluationTime: midSessionTime });
+    const rIn = detector.analyzeStockWithIndicators(sampleStock, baseQuote, baseInd, 120, 'HIGH', 'BULLISH', inflowCtx);
+    const rOut = detector.analyzeStockWithIndicators(sampleStock, baseQuote, baseInd, 120, 'HIGH', 'BULLISH', outflowCtx);
+
+    assert.strictEqual(rBase.intradaySignal, 'BUY');
+    assert.ok((rIn.intradayScore ?? 0) > (rBase.intradayScore ?? 0), `Expected inflow intradayScore (${rIn.intradayScore}) > base (${rBase.intradayScore})`);
+    assert.ok((rOut.intradayScore ?? 0) < (rBase.intradayScore ?? 0), `Expected outflow intradayScore (${rOut.intradayScore}) < base (${rBase.intradayScore})`);
+    assert.strictEqual(rOut.intradaySignal, 'NEUTRAL', `Expected outflow to downgrade borderline BUY to NEUTRAL, got ${rOut.intradaySignal} (${rOut.intradayScore})`);
+    assert.ok(rIn.intradayReasons?.some((r) => r.includes('سيولة قطاعية')));
+    assert.ok(rOut.intradayReasons?.some((r) => r.includes('سيولة قطاعية')));
+  });
+
+  // 25. Intraday 15m/60m multi-timeframe + pace-adjusted morning RVOL + EGX daily cap
+  await test('25. Intraday engine amplifies morning RVOL, uses 15m/60m indicators, and caps targets within EGX ±9.5% band', () => {
+    const morning1030 = new Date('2026-12-27T08:30:00Z'); // 10:30 Cairo (30/270 = 0.111 -> floor 0.12)
+    const progress = getEgxSessionProgress(morning1030);
+    assert.ok(progress >= 0.12 && progress <= 0.15, `Expected morning progress ~0.12, got ${progress}`);
+
+    const res = computeIntradayRecommendation({
+      quote: makeQuote({ currentPrice: 100, previousClose: 99, dayHigh: 101, dayLow: 98.5, changePercent: 1.0 }),
+      indicators: makeIndicators({
+        volumeRatio: 0.35,
+        rsi: 45, // daily neutral
+        rsi15m: 62, // 15m bullish
+        macd15m: 0.25,
+        macdSignal15m: 0.10,
+        ema20_15m: 99.4,
+        ema20_60m: 98.8,
+        atr15m: 0.6,
+        vwap: 99.5,
+      }),
+      marketRegime: 'BULLISH',
+      sectorLiquidityScore: 55,
+      activeVetoes: [],
+      now: morning1030,
+    });
+
+    assert.ok(res.intradayRvol > 2.0, `Expected pace-adjusted RVOL > 2.0, got ${res.intradayRvol}`);
+    assert.strictEqual(res.intradaySignal, 'STRONG_BUY', `Expected STRONG_BUY with morning surge + 15m/60m alignment, got ${res.intradaySignal} (${res.intradayScore})`);
+    assert.ok(res.intradayReasons.some((r) => r.includes('RSI 15m')));
+    assert.ok(res.intradayReasons.some((r) => r.includes('15m/60m EMA20')));
+    assert.ok(res.intradayTp3 <= Number((99 * 1.095).toFixed(2)), `Expected TP3 capped within EGX +9.5%, got ${res.intradayTp3}`);
+  });
+
+  // 26. Intraday risk gates: late-session cutoff, BEARISH regime cutoff, near-ceiling R:R block, SUSPENDED
+  await test('26. Intraday risk gates enforce late-session cutoff, BEARISH threshold, and near-ceiling R:R block', () => {
+    const midTime = new Date('2026-12-27T09:30:00Z'); // 11:30 Cairo
+    const lateTime = new Date('2026-12-27T12:00:00Z'); // 14:00 Cairo
+
+    const lateRes = computeIntradayRecommendation({
+      quote: makeQuote({ currentPrice: 100, previousClose: 98, dayHigh: 101, dayLow: 98, changePercent: 2.0 }),
+      indicators: makeIndicators({ rsi15m: 60, macd15m: 0.2, macdSignal15m: 0.1, ema20_15m: 99, ema20_60m: 98, vwap: 99 }),
+      marketRegime: 'BULLISH',
+      sectorLiquidityScore: 50,
+      activeVetoes: [],
+      now: lateTime,
+    });
+    assert.strictEqual(lateRes.intradayLateSessionWarning, true);
+    assert.strictEqual(lateRes.intradaySignal, 'NEUTRAL');
+
+    const bearRes = computeIntradayRecommendation({
+      quote: makeQuote({ currentPrice: 100, previousClose: 99.8, dayHigh: 101, dayLow: 99, changePercent: 0.2 }),
+      indicators: makeIndicators({ rsi: 50, macd: undefined, volumeRatio: 0.33, vwap: 99 }),
+      marketRegime: 'BEARISH',
+      sectorLiquidityScore: null,
+      activeVetoes: [],
+      now: midTime,
+    });
+    assert.strictEqual(bearRes.intradayScore, 1.0);
+    assert.strictEqual(bearRes.intradaySignal, 'NEUTRAL', 'Score 1.0 must remain NEUTRAL in BEARISH regime (cutoff 1.5)');
+
+    const ceilingRes = computeIntradayRecommendation({
+      quote: makeQuote({ currentPrice: 109.0, previousClose: 100, dayHigh: 109.1, dayLow: 100, changePercent: 9.0 }),
+      indicators: makeIndicators({ rsi15m: 62, macd15m: 0.3, macdSignal15m: 0.1, ema20_15m: 105, ema20_60m: 103, vwap: 104, atr15m: 0.4 }),
+      marketRegime: 'BULLISH',
+      sectorLiquidityScore: 60,
+      activeVetoes: [],
+      now: midTime,
+    });
+    assert.strictEqual(ceilingRes.intradaySignal, 'NEUTRAL', `Expected near-ceiling stock to fail intraday R:R, got ${ceilingRes.intradaySignal} (RR=${ceilingRes.intradayRiskReward})`);
+  });
+
+  // 27. Weekly (1-4W) swing recommendation: bullish & bearish plans
+  await test('27. Weekly swing engine outputs BUY/STRONG_BUY with wide stop for bullish stack and inverted exit plan for bearish', () => {
+    const bullWeekly = computeWeeklyRecommendation({
+      quote: makeQuote({ currentPrice: 100 }),
+      indicators: makeIndicators({
+        ema10Weekly: 96,
+        ema20Weekly: 92,
+        sma50Weekly: 85,
+        rsiWeekly: 58,
+        macdWeekly: 2.1,
+        macdSignalWeekly: 1.2,
+        atrWeekly: 4.5,
+        adxWeekly: 26,
+        pivotMiddle: 95,
+        pivotS1: 93,
+        pivotR1: 114,
+        pivotR2: 125,
+        perfW: 4,
+        perf1M: 10,
+      }),
+      fairValue: 135,
+      fairValueConfidence: 'HIGH',
+      marketRegime: 'BULLISH',
+      benchmarkContext: bullBenchmark,
+      sectorContext: {
+        sectorKey: 'Banks',
+        rotationPhase: 'MARKUP',
+        rotationScore: 82,
+        breadthAboveEma50Percent: 78,
+        liquiditySharePercent: 24,
+        avgVolumeSurge: 1.6,
+        inflowRank: 1,
+        totalSectors: 12,
+      },
+      volumeLiquidityScore: 65,
+      sectorLiquidityScore: 70,
+      activeVetoes: [],
+    });
+
+    assert.ok(bullWeekly.signal === 'BUY' || bullWeekly.signal === 'STRONG_BUY', `Expected weekly BUY/STRONG_BUY, got ${bullWeekly.signal} (${bullWeekly.score})`);
+    const stopPct = ((100 - bullWeekly.stopLoss) / 100) * 100;
+    assert.ok(stopPct >= 3 && stopPct <= 14, `Expected weekly stop distance 3..14%, got ${stopPct.toFixed(2)}%`);
+    assert.ok(
+      bullWeekly.riskRewardRatio >= 1.8 || bullWeekly.riskRewardToTp2 >= 2.2,
+      `Expected weekly R:R TP1 >= 1.8 or TP2 >= 2.2, got TP1=${bullWeekly.riskRewardRatio}, TP2=${bullWeekly.riskRewardToTp2}`
+    );
+
+    const bearWeekly = computeWeeklyRecommendation({
+      quote: makeQuote({ currentPrice: 100 }),
+      indicators: makeIndicators({
+        ema10Weekly: 104,
+        ema20Weekly: 109,
+        sma50Weekly: 116,
+        rsiWeekly: 69,
+        macdWeekly: -2.0,
+        macdSignalWeekly: -0.9,
+        atrWeekly: 5.0,
+        adxWeekly: 28,
+        pivotMiddle: 106,
+        pivotS1: 86,
+        pivotS2: 75,
+        pivotR1: 108,
+        perfW: -6,
+        perf1M: -14,
+      }),
+      fairValue: 70,
+      fairValueConfidence: 'HIGH',
+      marketRegime: 'BEARISH',
+      benchmarkContext: bullBenchmark,
+      sectorContext: {
+        sectorKey: 'Banks',
+        rotationPhase: 'DISTRIBUTION',
+        rotationScore: 20,
+        breadthAboveEma50Percent: 20,
+        liquiditySharePercent: 18,
+        avgVolumeSurge: 1.5,
+        inflowRank: 2,
+        totalSectors: 12,
+      },
+      volumeLiquidityScore: -60,
+      sectorLiquidityScore: -65,
+      activeVetoes: [],
+    });
+
+    assert.ok(bearWeekly.signal === 'SELL' || bearWeekly.signal === 'STRONG_SELL', `Expected weekly SELL/STRONG_SELL, got ${bearWeekly.signal} (${bearWeekly.score})`);
+    assert.ok(bearWeekly.stopLoss > 100 && bearWeekly.target1 < 100 && bearWeekly.target2 < bearWeekly.target1);
+  });
+
+  // 28. Weekly vetoes & missing-data renormalization
+  await test('28. Weekly engine blocks BUY on LOW_LIQUIDITY/SUSPENDED and renormalizes cleanly when optional 1W fields are missing', () => {
+    const vetoed = computeWeeklyRecommendation({
+      quote: makeQuote({ currentPrice: 100 }),
+      indicators: makeIndicators({ ema10Weekly: 96, ema20Weekly: 92, sma50Weekly: 85, rsiWeekly: 58, macdWeekly: 2.0, macdSignalWeekly: 1.0 }),
+      fairValue: 135,
+      fairValueConfidence: 'HIGH',
+      marketRegime: 'BULLISH',
+      benchmarkContext: bullBenchmark,
+      volumeLiquidityScore: 60,
+      sectorLiquidityScore: 60,
+      activeVetoes: ['SUSPENDED_VETO'],
+    });
+    assert.strictEqual(vetoed.signal, 'NEUTRAL');
+    assert.ok(vetoed.activeVetoes.includes('SUSPENDED_VETO'));
+
+    const sparse = computeWeeklyRecommendation({
+      quote: makeQuote({ currentPrice: 100 }),
+      indicators: makeIndicators({
+        ema10Weekly: undefined,
+        macdWeekly: undefined,
+        macdSignalWeekly: undefined,
+        atrWeekly: undefined,
+        adxWeekly: undefined,
+      }),
+      fairValue: 120,
+      fairValueConfidence: 'LOW',
+      marketRegime: 'NEUTRAL',
+      volumeLiquidityScore: 20,
+      sectorLiquidityScore: null,
+      activeVetoes: [],
+    });
+    assert.ok(Number.isFinite(sparse.score) && sparse.score >= -100 && sparse.score <= 100);
+    assert.strictEqual(sparse.horizonLabel, '1 - 4 أسابيع');
+  });
+
   if (prevVercel === undefined) delete process.env.VERCEL;
   else process.env.VERCEL = prevVercel;
 
-  console.log(`\n🎉 All ${passed}/21 Signal Engine unit tests passed!`);
+  console.log(`\n🎉 All ${passed}/28 Signal Engine unit tests passed!`);
 }
 
 runTests().catch((err) => {

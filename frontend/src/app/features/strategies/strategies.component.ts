@@ -8,7 +8,7 @@ import { StockApiService } from '../../core/services/stock-api.service';
 import { StockModalComponent } from '../../shared/components/stock-modal/stock-modal.component';
 import { StockAnalysisResult } from '../../core/models/stock.model';
 
-type StrategyTab = 'SHORT_TERM' | 'LONG_TERM';
+type StrategyTab = 'WEEKLY' | 'SHORT_TERM' | 'LONG_TERM';
 
 @Component({
   selector: 'app-strategies',
@@ -41,7 +41,16 @@ type StrategyTab = 'SHORT_TERM' | 'LONG_TERM';
       </div>
 
       <!-- Quick Stats Row -->
-      <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div class="grid grid-cols-2 lg:grid-cols-5 gap-4">
+        <div class="glass-card p-4 rounded-2xl border-l-4 border-l-cyan-500">
+          <div class="flex items-center justify-between text-gray-400 text-xs font-bold mb-1.5">
+            <span>فرص تداول أسبوعي (1-4 أسابيع)</span>
+            <i class="pi pi-calendar-plus text-cyan-400 text-lg"></i>
+          </div>
+          <div class="text-2xl font-black text-cyan-400">{{ weeklyBuys().length }}</div>
+          <span class="text-xs text-gray-400 block mt-0.5">اتجاه وسيولة أسبوعية</span>
+        </div>
+
         <div class="glass-card p-4 rounded-2xl border-l-4 border-l-emerald-500">
           <div class="flex items-center justify-between text-gray-400 text-xs font-bold mb-1.5">
             <span>فرص تجميع (مدى قصير)</span>
@@ -82,6 +91,12 @@ type StrategyTab = 'SHORT_TERM' | 'LONG_TERM';
       <!-- Filter Tabs & Actions -->
       <div class="flex flex-col sm:flex-row items-center justify-between gap-3 w-full">
         <div class="flex items-center gap-2 p-1 bg-darkCard/80 border border-darkBorder rounded-2xl w-full sm:w-auto overflow-x-auto">
+          <button (click)="activeTab.set('WEEKLY')"
+                  [class]="activeTab() === 'WEEKLY' ? 'bg-cyan-500/20 text-cyan-300 font-bold border-cyan-500/30' : 'text-gray-400 hover:text-white border-transparent hover:bg-darkBorder'"
+                  class="px-5 py-2.5 rounded-xl text-sm transition-all flex items-center gap-2 border whitespace-nowrap flex-1 sm:flex-none justify-center">
+            <i class="pi pi-calendar-plus"></i>
+            تداول أسبوعي (1 - 4 أسابيع)
+          </button>
           <button (click)="activeTab.set('SHORT_TERM')"
                   [class]="activeTab() === 'SHORT_TERM' ? 'bg-emerald-500/20 text-emerald-300 font-bold border-emerald-500/30' : 'text-gray-400 hover:text-white border-transparent hover:bg-darkBorder'"
                   class="px-5 py-2.5 rounded-xl text-sm transition-all flex items-center gap-2 border whitespace-nowrap flex-1 sm:flex-none justify-center">
@@ -112,8 +127,93 @@ type StrategyTab = 'SHORT_TERM' | 'LONG_TERM';
                   [disabled]="isGeneratingPdf"
                   class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-xl text-sm font-bold transition-all flex items-center justify-center gap-2 border border-blue-400/30 whitespace-nowrap disabled:opacity-50 disabled:cursor-wait">
             <i class="pi" [ngClass]="isGeneratingPdf ? 'pi-spinner pi-spin' : 'pi-file-pdf'"></i>
-            {{ isGeneratingPdf ? 'جاري التحضير...' : (activeTab() === 'SHORT_TERM' ? 'تقرير المدى القصير' : 'تقرير المدى الطويل') }}
+            {{ isGeneratingPdf ? 'جاري التحضير...' : (activeTab() === 'WEEKLY' ? 'التقرير الأسبوعي' : (activeTab() === 'SHORT_TERM' ? 'تقرير المدى القصير' : 'تقرير المدى الطويل')) }}
           </button>
+        </div>
+      </div>
+
+      <!-- ===== WEEKLY SECTION (1 - 4 WEEKS) ===== -->
+      <div *ngIf="activeTab() === 'WEEKLY'" class="space-y-4 animate-fade-in">
+        <div class="flex items-center gap-3 mb-2">
+          <div class="w-1.5 h-6 bg-cyan-500 rounded-full"></div>
+          <div>
+            <h3 class="text-lg font-black text-white">الأسهم المرشحة للتداول الأسبوعي (1 - 4 أسابيع)</h3>
+            <p class="text-xs text-gray-400">تعتمد على اتجاه الفاصل الأسبوعي (EMA10W/20W/SMA50W)، زخم RSI/MACD الأسبوعي، سيولة السهم والقطاع، والقوة النسبية.</p>
+          </div>
+        </div>
+
+        <div *ngIf="filteredWeekly().length === 0" class="glass-card p-8 rounded-2xl text-center text-sm text-gray-400">
+          <div class="text-3xl mb-2">📅</div>
+          {{ searchTerm() ? 'لا توجد نتائج تطابق البحث' : 'لا توجد توصيات أسبوعية مكتملة حالياً — يرجى تحديث البيانات' }}
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+          <div *ngFor="let stock of filteredWeekly()"
+               (click)="selectStock(stock)"
+               class="glass-card p-5 rounded-2xl hover:border-cyan-500/50 transition-all cursor-pointer group space-y-3 border-t-4"
+               [ngClass]="isWeeklyBearish(stock.weeklyRec!.signal) ? 'border-t-rose-500' : isWeeklyBullish(stock.weeklyRec!.signal) ? 'border-t-cyan-400' : 'border-t-amber-500'">
+
+            <!-- Header Row -->
+            <div class="flex items-start justify-between gap-2">
+              <div>
+                <span class="font-black text-white text-base group-hover:text-cyan-400 transition-colors">
+                  {{ stock.quote.symbol }}
+                </span>
+                <h4 class="text-[10px] text-gray-400 font-semibold truncate max-w-[140px]" [title]="stock.quote.nameAr || stock.quote.nameEn">
+                  {{ stock.quote.nameAr || stock.quote.nameEn }}
+                </h4>
+              </div>
+              <span [class]="getWeeklyBadgeClass(stock.weeklyRec!.signal)" class="text-[10px] font-bold px-2 py-0.5 rounded-md border whitespace-nowrap">
+                {{ stock.weeklyRec!.badge }}
+              </span>
+            </div>
+
+            <!-- Price, Score & Action -->
+            <div class="py-1.5">
+              <div class="flex items-baseline justify-between mb-1">
+                <span class="text-xl font-black text-white">{{ stock.quote.currentPrice }} <small class="text-[10px] font-normal text-gray-400">ج.م</small></span>
+                <span [class]="stock.weeklyRec!.score >= 25 ? 'text-cyan-400' : stock.weeklyRec!.score <= -15 ? 'text-rose-400' : 'text-amber-300'" class="text-xs font-black">
+                  {{ stock.weeklyRec!.score > 0 ? '+' : '' }}{{ stock.weeklyRec!.score }}/100
+                </span>
+              </div>
+              <p class="text-[11px] font-bold" [ngClass]="isWeeklyBearish(stock.weeklyRec!.signal) ? 'text-rose-400' : isWeeklyBullish(stock.weeklyRec!.signal) ? 'text-cyan-300' : 'text-amber-300'">
+                {{ stock.weeklyRec!.action }}
+              </p>
+            </div>
+
+            <!-- Entry / Targets / Stop -->
+            <div class="pt-2 border-t border-darkBorder/60 space-y-1.5 text-[10px]">
+              <div class="flex justify-between items-center bg-darkBg/50 p-1.5 rounded-lg border border-darkBorder">
+                <span class="text-gray-400">نطاق الدخول: <strong class="text-white">{{ stock.weeklyRec!.entryZone.min }} - {{ stock.weeklyRec!.entryZone.max }}</strong></span>
+                <span class="text-cyan-300 font-bold">R:R 1:{{ stock.weeklyRec!.riskRewardRatio }}</span>
+              </div>
+              <div class="grid grid-cols-3 gap-1 text-center">
+                <div class="bg-darkBg/50 p-1.5 rounded-lg border border-darkBorder">
+                  <span class="block text-[9px] text-gray-500 font-bold">هدف 1</span>
+                  <strong class="text-emeraldAccent">{{ stock.weeklyRec!.target1 }}</strong>
+                </div>
+                <div class="bg-darkBg/50 p-1.5 rounded-lg border border-darkBorder">
+                  <span class="block text-[9px] text-gray-500 font-bold">هدف 2</span>
+                  <strong class="text-cyanAccent">{{ stock.weeklyRec!.target2 }}</strong>
+                </div>
+                <div class="bg-darkBg/50 p-1.5 rounded-lg border border-darkBorder">
+                  <span class="block text-[9px] text-gray-500 font-bold">وقف</span>
+                  <strong class="text-roseAccent">{{ stock.weeklyRec!.stopLoss }}</strong>
+                </div>
+              </div>
+            </div>
+
+            <!-- Weekly RSI & Top Reason -->
+            <div class="space-y-1 pt-0.5 text-[10px] text-gray-400">
+              <div *ngIf="stock.indicators.rsiWeekly !== undefined" class="flex justify-between">
+                <span>RSI الأسبوعي (1W):</span>
+                <strong class="text-gray-200">{{ stock.indicators.rsiWeekly }}</strong>
+              </div>
+              <p class="leading-snug line-clamp-2" [title]="stock.weeklyRec!.reasons.join(' • ')">
+                {{ stock.weeklyRec!.reasons[0] }}
+              </p>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -136,7 +236,7 @@ type StrategyTab = 'SHORT_TERM' | 'LONG_TERM';
           <div *ngFor="let stock of filteredShortTerm()"
                (click)="selectStock(stock)"
                class="glass-card p-5 rounded-2xl hover:border-emerald-500/50 transition-all cursor-pointer group space-y-3 border-t-4"
-               [ngClass]="stock.shortTermRec?.action === 'جني أرباح جزئي (Take Profit)' ? 'border-t-rose-500' : 'border-t-emerald-500'">
+               [ngClass]="isShortTermBearish(stock.shortTermRec?.action!) ? 'border-t-rose-500' : 'border-t-emerald-500'">
             
             <!-- Header Row -->
             <div class="flex items-start justify-between">
@@ -161,7 +261,7 @@ type StrategyTab = 'SHORT_TERM' | 'LONG_TERM';
                   {{ stock.quote.changePercent >= 0 ? '+' : '' }}{{ stock.quote.changePercent }}%
                 </span>
               </div>
-              <p class="text-[11px] font-bold" [ngClass]="stock.shortTermRec?.action === 'جني أرباح جزئي (Take Profit)' ? 'text-rose-400' : 'text-emerald-400'">
+              <p class="text-[11px] font-bold" [ngClass]="isShortTermBearish(stock.shortTermRec?.action!) ? 'text-rose-400' : 'text-emerald-400'">
                 القرار: {{ stock.shortTermRec?.action }}
               </p>
             </div>
@@ -265,6 +365,59 @@ type StrategyTab = 'SHORT_TERM' | 'LONG_TERM';
       <app-stock-modal [(visible)]="modalVisible" [stock]="selectedStock"></app-stock-modal>
 
       <!-- Hidden PDF Template -->
+      <!-- Hidden PDF Template: Weekly -->
+      <div style="display: none;">
+        <div id="pdf-report-weekly" class="text-white p-8 font-sans border" dir="rtl" style="width: 800px; min-height: 1122px; border-radius: 12px; background-color: #0A0F1E; border-color: #0E7490;">
+          <div class="text-center mb-8 pb-6 border-b" style="border-color: #1F2937;">
+            <div class="inline-flex items-center justify-center gap-2 px-4 py-1 rounded-full text-xs font-bold mb-4" style="background-color: rgba(6, 182, 212, 0.1); border: 1px solid rgba(6, 182, 212, 0.3); color: #22D3EE;">
+              تقرير التداول الأسبوعي (1 - 4 أسابيع)
+            </div>
+            <h1 class="text-3xl font-black mb-2" style="color: #FFFFFF;">أفضل 10 أسهم للتداول الأسبوعي</h1>
+            <p class="text-sm" style="color: #9CA3AF;">فرص مبنية على اتجاه وزخم الفاصل الأسبوعي وتدفقات سيولة السهم والقطاع</p>
+            <p class="text-xs mt-2" style="color: #6B7280;">تاريخ التقرير: {{ currentDate }}</p>
+          </div>
+          <div class="space-y-4">
+            <div *ngFor="let s of topWeeklyStocks(); let i = index" class="p-4 rounded-xl border" style="background-color: #111827; border-color: #1F2937;">
+              <div class="flex items-start justify-between border-b pb-3 mb-3" style="border-color: #374151;">
+                <div class="flex items-center gap-3">
+                  <div class="w-8 h-8 rounded-full flex items-center justify-center font-bold" style="background-color: rgba(6, 182, 212, 0.1); color: #22D3EE;">{{ i + 1 }}</div>
+                  <div>
+                    <h3 class="font-bold text-lg">{{ s.quote.symbol }} <span class="text-xs font-normal mr-1" style="color: #9CA3AF;">{{ s.quote.nameAr }}</span></h3>
+                    <div class="text-xs font-bold px-2 py-0.5 rounded mt-1 inline-block" style="background-color: rgba(6, 182, 212, 0.1); color: #22D3EE;">{{ s.weeklyRec?.action }} ({{ s.weeklyRec?.score }}/100)</div>
+                  </div>
+                </div>
+                <div class="text-left">
+                  <div class="text-xl font-black" style="color: #FFFFFF;">{{ s.quote.currentPrice }} <span class="text-[10px]" style="color: #9CA3AF;">ج.م</span></div>
+                  <div class="text-xs font-bold" style="color: #22D3EE;">هدف 1: {{ s.weeklyRec?.target1 }} | هدف 2: {{ s.weeklyRec?.target2 }}</div>
+                </div>
+              </div>
+              <div class="grid grid-cols-4 gap-2 mb-3">
+                <div class="p-2 rounded" style="background-color: #1F2937;">
+                  <span class="block text-[9px]" style="color: #9CA3AF;">نطاق الدخول</span>
+                  <strong class="text-xs" style="color: #FFFFFF;">{{ s.weeklyRec?.entryZone?.min }} - {{ s.weeklyRec?.entryZone?.max }}</strong>
+                </div>
+                <div class="p-2 rounded" style="background-color: #1F2937;">
+                  <span class="block text-[9px]" style="color: #9CA3AF;">العائد/المخاطرة</span>
+                  <strong class="text-xs" style="color: #34D399;">1:{{ s.weeklyRec?.riskRewardRatio }}</strong>
+                </div>
+                <div class="p-2 rounded" style="background-color: #1F2937;">
+                  <span class="block text-[9px]" style="color: #9CA3AF;">RSI الأسبوعي</span>
+                  <strong class="text-xs" style="color: #FBBF24;">{{ s.indicators.rsiWeekly ?? 'N/A' }}</strong>
+                </div>
+                <div class="p-2 rounded border" style="background-color: rgba(239, 68, 68, 0.05); border-color: rgba(239, 68, 68, 0.2);">
+                  <span class="block text-[9px]" style="color: #EF4444;">وقف الخسارة</span>
+                  <strong class="text-xs" style="color: #EF4444;">{{ s.weeklyRec?.stopLoss }} ج.م</strong>
+                </div>
+              </div>
+              <p class="text-xs" style="color: #D1D5DB; line-height: 1.6;"><strong>السبب: </strong>{{ s.weeklyRec?.reasons?.[0] }}</p>
+            </div>
+          </div>
+          <div class="mt-8 pt-4 border-t text-center text-[10px]" style="border-color: #1F2937; color: #6B7280;">
+            هذا التقرير تم إنشاؤه آلياً بواسطة EGX Stock Bot. لا يعتبر توصية صريحة بالبيع أو الشراء.
+          </div>
+        </div>
+      </div>
+
       <!-- Hidden PDF Template: Short Term -->
       <div style="display: none;">
         <div id="pdf-report-short" class="text-white p-8 font-sans border" dir="rtl" style="width: 800px; min-height: 1122px; border-radius: 12px; background-color: #0A0F1E; border-color: #1E3A8A;">
@@ -406,8 +559,12 @@ export class StrategiesComponent {
   private isHalalOnly = (s: StockAnalysisResult) => s.shariaTier !== 'NON_COMPLIANT';
 
   // Stats Data
+  weeklyBuys = computed(() => {
+    return this.apiService.stocks().filter(s => this.isHalalOnly(s) && s.weeklyRec && this.isWeeklyBullish(s.weeklyRec.signal));
+  });
+
   shortTermBuys = computed(() => {
-    return this.apiService.stocks().filter(s => this.isHalalOnly(s) && s.shortTermRec && s.shortTermRec.action === 'تجميع فني (Buy/Accumulate)');
+    return this.apiService.stocks().filter(s => this.isHalalOnly(s) && s.shortTermRec && (s.shortTermRec.action.includes('شراء') || s.shortTermRec.action.includes('تجميع')));
   });
 
   longTermBuys = computed(() => {
@@ -415,7 +572,7 @@ export class StrategiesComponent {
   });
 
   reducingPositions = computed(() => {
-    return this.apiService.stocks().filter(s => this.isHalalOnly(s) && ((s.shortTermRec && s.shortTermRec.action === 'جني أرباح جزئي (Take Profit)') || (s.longTermRec && s.longTermRec.action === 'تخفيف مراكز (Reduce)')));
+    return this.apiService.stocks().filter(s => this.isHalalOnly(s) && ((s.shortTermRec && this.isShortTermBearish(s.shortTermRec.action)) || (s.longTermRec && s.longTermRec.action === 'تخفيف مراكز (Reduce)')));
   });
 
   // Filtered Lists for UI
@@ -427,14 +584,21 @@ export class StrategiesComponent {
            (stock.quote.nameEn || '').toLowerCase().includes(term);
   }
 
+  filteredWeekly = computed(() => {
+    const activeStocks = this.apiService.stocks().filter(s => this.isHalalOnly(s) && s.weeklyRec);
+    const sorted = [...activeStocks].sort((a, b) => (b.weeklyRec!.score ?? 0) - (a.weeklyRec!.score ?? 0));
+    return sorted.filter(s => this.matchesSearch(s));
+  });
+
   filteredShortTerm = computed(() => {
     const activeStocks = this.apiService.stocks().filter(s => this.isHalalOnly(s) && s.shortTermRec);
-    
-    // Sort by action priority (Buys first, then Watch, then Hold, then Sells)
+
+    // Sort by action priority (Strong Buy/Buy first, then Watch, then Hold, then Trim/Sell)
     const sorted = [...activeStocks].sort((a, b) => {
       const getScore = (action: string) => {
-        if (action.includes('تجميع فني')) return 4;
-        if (action.includes('ترقب ارتداد')) return 3;
+        if (action.includes('قوي')) return 5;
+        if (action.includes('تجميع') || action.includes('شراء')) return 4;
+        if (action.includes('ترقب') || action.includes('مراقبة')) return 3;
         if (action.includes('احتفاظ')) return 2;
         return 1;
       };
@@ -452,6 +616,13 @@ export class StrategiesComponent {
   });
 
   // Top Stocks For PDF Report
+  topWeeklyStocks = computed(() => {
+    const activeStocks = this.apiService.stocks().filter(s =>
+      this.isHalalOnly(s) && s.weeklyRec && this.isWeeklyBullish(s.weeklyRec.signal)
+    );
+    return [...activeStocks].sort((a, b) => (b.weeklyRec!.score ?? 0) - (a.weeklyRec!.score ?? 0)).slice(0, 10);
+  });
+
   topShortTermStocks = computed(() => {
     // Only return top 10 stocks that have actual BUY/ACCUMULATE actions
     const activeStocks = this.apiService.stocks().filter(s => 
@@ -471,20 +642,29 @@ export class StrategiesComponent {
   async downloadReport(type: StrategyTab) {
     this.isGeneratingPdf = true;
     try {
-      const targetId = type === 'SHORT_TERM' ? 'pdf-report-short' : 'pdf-report-long';
+      const targetId =
+        type === 'WEEKLY'
+          ? 'pdf-report-weekly'
+          : type === 'SHORT_TERM'
+          ? 'pdf-report-short'
+          : 'pdf-report-long';
       const element = document.getElementById(targetId);
       if (!element) return;
-      
+
       // Temporarily display for rendering
       element.parentElement!.style.display = 'block';
-      
+
       // IMPORTANT: Wait for browser to reflow the DOM and calculate sizes!
       await new Promise(resolve => setTimeout(resolve, 100));
-      
-      const fileName = type === 'SHORT_TERM' 
-        ? `EGX_ShortTerm_Strategies_${new Date().toISOString().split('T')[0]}.pdf`
-        : `EGX_LongTerm_Strategies_${new Date().toISOString().split('T')[0]}.pdf`;
-        
+
+      const datePart = new Date().toISOString().split('T')[0];
+      const fileName =
+        type === 'WEEKLY'
+          ? `EGX_Weekly_Strategies_${datePart}.pdf`
+          : type === 'SHORT_TERM'
+          ? `EGX_ShortTerm_Strategies_${datePart}.pdf`
+          : `EGX_LongTerm_Strategies_${datePart}.pdf`;
+
       const opt = {
         margin:       0,
         filename:     fileName,
@@ -497,12 +677,15 @@ export class StrategiesComponent {
     } catch (err) {
       console.error('Failed to generate PDF', err);
     } finally {
+      const elementWeekly = document.getElementById('pdf-report-weekly');
+      if (elementWeekly) elementWeekly.parentElement!.style.display = 'none';
+
       const elementShort = document.getElementById('pdf-report-short');
       if (elementShort) elementShort.parentElement!.style.display = 'none';
-      
+
       const elementLong = document.getElementById('pdf-report-long');
       if (elementLong) elementLong.parentElement!.style.display = 'none';
-      
+
       this.isGeneratingPdf = false;
       this.cdr.detectChanges();
     }
@@ -513,10 +696,29 @@ export class StrategiesComponent {
     this.modalVisible = true;
   }
 
+  isWeeklyBullish(signal: string): boolean {
+    return signal === 'BUY' || signal === 'STRONG_BUY';
+  }
+
+  isWeeklyBearish(signal: string): boolean {
+    return signal === 'TRIM' || signal === 'SELL' || signal === 'STRONG_SELL';
+  }
+
+  isShortTermBearish(action: string): boolean {
+    if (!action) return false;
+    return action.includes('جني') || action.includes('خروج') || action.includes('تخفيف');
+  }
+
+  getWeeklyBadgeClass(signal: string): string {
+    if (signal === 'STRONG_BUY' || signal === 'BUY') return 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30';
+    if (signal === 'TRIM' || signal === 'SELL' || signal === 'STRONG_SELL') return 'bg-rose-500/20 text-rose-300 border-rose-500/30';
+    return 'bg-amber-500/20 text-amber-300 border-amber-500/30';
+  }
+
   getShortTermBadgeClass(action: string): string {
-    if (action.includes('تجميع')) return 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30';
-    if (action.includes('جني')) return 'bg-rose-500/20 text-rose-300 border-rose-500/30';
-    if (action.includes('ترقب')) return 'bg-amber-500/20 text-amber-300 border-amber-500/30';
+    if (action.includes('تجميع') || action.includes('شراء')) return 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30';
+    if (this.isShortTermBearish(action)) return 'bg-rose-500/20 text-rose-300 border-rose-500/30';
+    if (action.includes('ترقب') || action.includes('مراقبة')) return 'bg-amber-500/20 text-amber-300 border-amber-500/30';
     return 'bg-gray-500/20 text-gray-300 border-gray-500/30';
   }
 

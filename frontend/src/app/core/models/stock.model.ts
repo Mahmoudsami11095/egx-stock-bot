@@ -29,6 +29,11 @@ export interface SectorContext {
   avgVolumeSurge: number;
   inflowRank: number;
   totalSectors: number;
+  totalTurnoverEgp?: number;
+  turnoverRatio?: number;
+  directionalFlowRatio?: number;
+  avgPriceChange?: number;
+  stocksCount?: number;
   perfW?: number;
   perf1M?: number;
   perf3M?: number;
@@ -46,6 +51,7 @@ export interface PillarBreakdown {
   trendStructure: PillarScoreDetail;
   momentumTiming: PillarScoreDetail;
   volumeLiquidity: PillarScoreDetail;
+  sectorLiquidity?: PillarScoreDetail;
   sectorRelativeStrength: PillarScoreDetail;
   fundamentalValuation: PillarScoreDetail;
   macroContext: PillarScoreDetail;
@@ -116,6 +122,34 @@ export interface TechnicalIndicators {
   revenueGrowthYoy?: number;
   fundamentalProvenance?: string;
   newsSentimentScore?: number;
+  rsi15m?: number;
+  macd15m?: number;
+  macdSignal15m?: number;
+  ema20_15m?: number;
+  ema20_60m?: number;
+  atr15m?: number;
+  ema10Weekly?: number;
+  macdWeekly?: number;
+  macdSignalWeekly?: number;
+  atrWeekly?: number;
+  adxWeekly?: number;
+}
+
+export interface WeeklyRecommendation {
+  signal: SignalType;
+  score: number;
+  confidence: SignalConfidence;
+  action: string;
+  badge: string;
+  horizonLabel: string;
+  entryZone: { min: number; max: number };
+  target1: number;
+  target2: number;
+  stopLoss: number;
+  riskRewardRatio: number;
+  riskRewardToTp2: number;
+  reasons: string[];
+  activeVetoes: string[];
 }
 
 export interface StockAnalysisResult {
@@ -172,6 +206,10 @@ export interface StockAnalysisResult {
   intradayTp1?: number;
   intradayTp2?: number;
   intradayTp3?: number;
+  intradayRvol?: number;
+  intradayRiskReward?: number;
+  intradayLateSessionWarning?: boolean;
+  weeklyRec?: WeeklyRecommendation;
 
   // Professional Strategic Recommendations
   shortTermRec?: {

@@ -91,3 +91,25 @@ export function formatCairoTimestamp(date: Date = new Date()): string {
   const pad = (n: number): string => String(n).padStart(2, '0');
   return `${parts.dateStr} ${pad(parts.hour)}:${pad(parts.minute)} Cairo`;
 }
+
+export function getEgxSessionProgress(date: Date = new Date()): number {
+  if (!isEgxMarketOpen(date)) return 1.0;
+  const parts = getCairoDateParts(date);
+  const minutesOfDay = parts.hour * 60 + parts.minute;
+  const openMin =
+    signalEngineConfig.egxSession.openHour * 60 + signalEngineConfig.egxSession.openMinute;
+  const closeMin =
+    signalEngineConfig.egxSession.closeHour * 60 + signalEngineConfig.egxSession.closeMinute;
+  const totalMin = Math.max(1, closeMin - openMin);
+  const elapsed = Math.max(0, minutesOfDay - openMin);
+  return Number(Math.max(0.12, Math.min(1.0, elapsed / totalMin)).toFixed(3));
+}
+
+export function isEgxLateSessionCutoff(date: Date = new Date()): boolean {
+  if (!isEgxMarketOpen(date)) return false;
+  const parts = getCairoDateParts(date);
+  const minutesOfDay = parts.hour * 60 + parts.minute;
+  const cutoffHour = (signalEngineConfig as any).intraday?.lateEntryCutoffHour ?? 13;
+  const cutoffMin = (signalEngineConfig as any).intraday?.lateEntryCutoffMinute ?? 45;
+  return minutesOfDay >= cutoffHour * 60 + cutoffMin;
+}

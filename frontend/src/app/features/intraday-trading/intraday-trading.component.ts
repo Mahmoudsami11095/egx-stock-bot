@@ -237,12 +237,18 @@ type ActiveTab = 'SIGNALS' | 'OPEN_TRADES' | 'CLOSED_TRADES';
                 </div>
               </div>
 
-              <!-- Volume Info -->
-              <div class="flex items-center justify-between text-[10px] text-gray-400 pt-1">
+              <!-- Volume & Sector Liquidity Info -->
+              <div class="flex flex-wrap items-center justify-between gap-1 text-[10px] text-gray-400 pt-1">
                 <span>حجم التداول: <strong class="text-gray-200">{{ formatVolume(stock.quote.volume) }}</strong></span>
-                <span [class]="stock.indicators.volumeSpike ? 'text-orange-400 font-bold' : ''">
-                  {{ stock.indicators.volumeRatio }}x المتوسط
-                  <span *ngIf="stock.indicators.volumeSpike">🔥</span>
+                <span [class]="(stock.intradayRvol ?? stock.indicators.volumeRatio) >= 1.5 ? 'text-orange-400 font-bold' : ''">
+                  {{ stock.intradayRvol ?? stock.indicators.volumeRatio }}x الوتيرة
+                  <span *ngIf="(stock.intradayRvol ?? stock.indicators.volumeRatio) >= 1.5">🔥</span>
+                </span>
+              </div>
+              <div *ngIf="stock.pillarBreakdown?.sectorLiquidity?.score !== null && stock.pillarBreakdown?.sectorLiquidity?.score !== undefined" class="flex items-center justify-between text-[10px] text-gray-400">
+                <span>سيولة القطاع:</span>
+                <span [class]="stock.pillarBreakdown!.sectorLiquidity!.score! >= 20 ? 'text-emerald-400 font-bold' : stock.pillarBreakdown!.sectorLiquidity!.score! <= -20 ? 'text-rose-400 font-bold' : 'text-amber-300 font-bold'">
+                  {{ stock.pillarBreakdown!.sectorLiquidity!.score! > 0 ? '+' : '' }}{{ stock.pillarBreakdown!.sectorLiquidity!.score }}
                 </span>
               </div>
 
@@ -314,12 +320,18 @@ type ActiveTab = 'SIGNALS' | 'OPEN_TRADES' | 'CLOSED_TRADES';
                 </div>
               </div>
 
-              <!-- Volume Info -->
-              <div class="flex items-center justify-between text-[10px] text-gray-400 pt-1">
+              <!-- Volume & Sector Liquidity Info -->
+              <div class="flex flex-wrap items-center justify-between gap-1 text-[10px] text-gray-400 pt-1">
                 <span>حجم التداول: <strong class="text-gray-200">{{ formatVolume(stock.quote.volume) }}</strong></span>
-                <span [class]="stock.indicators.volumeSpike ? 'text-orange-400 font-bold' : ''">
-                  {{ stock.indicators.volumeRatio }}x المتوسط
-                  <span *ngIf="stock.indicators.volumeSpike">🔥</span>
+                <span [class]="(stock.intradayRvol ?? stock.indicators.volumeRatio) >= 1.5 ? 'text-orange-400 font-bold' : ''">
+                  {{ stock.intradayRvol ?? stock.indicators.volumeRatio }}x الوتيرة
+                  <span *ngIf="(stock.intradayRvol ?? stock.indicators.volumeRatio) >= 1.5">🔥</span>
+                </span>
+              </div>
+              <div *ngIf="stock.pillarBreakdown?.sectorLiquidity?.score !== null && stock.pillarBreakdown?.sectorLiquidity?.score !== undefined" class="flex items-center justify-between text-[10px] text-gray-400">
+                <span>سيولة القطاع:</span>
+                <span [class]="stock.pillarBreakdown!.sectorLiquidity!.score! >= 20 ? 'text-emerald-400 font-bold' : stock.pillarBreakdown!.sectorLiquidity!.score! <= -20 ? 'text-rose-400 font-bold' : 'text-amber-300 font-bold'">
+                  {{ stock.pillarBreakdown!.sectorLiquidity!.score! > 0 ? '+' : '' }}{{ stock.pillarBreakdown!.sectorLiquidity!.score }}
                 </span>
               </div>
 
@@ -550,10 +562,10 @@ export class IntradayTradingComponent {
   // Institutional Multi-factor Technical Analysis Quality Calculator
   calculateTechnicalQualityScore(stock: StockAnalysisResult, isBuy: boolean): number {
     const rr = this.getRiskRewardRatio(stock);
-    const volumeRatio = stock.indicators.volumeRatio || 1;
-    const rsi = stock.indicators.rsi || 50;
+    const volumeRatio = stock.intradayRvol ?? stock.indicators.volumeRatio ?? 1;
+    const rsi = stock.indicators.rsi15m ?? stock.indicators.rsi ?? 50;
     const signalWeight = stock.intradaySignal === 'STRONG_BUY' || stock.intradaySignal === 'STRONG_SELL' ? 2 : 1;
-    
+
     // Optimal RSI sweet spot for breakout is 55-68
     let rsiScore = 0;
     if (isBuy) {
@@ -566,10 +578,17 @@ export class IntradayTradingComponent {
       else if (rsi < 30) rsiScore = -2; // oversold bounce risk
     }
 
+    const secLiqRaw = stock.pillarBreakdown?.sectorLiquidity?.score;
+    const secLiqBonus =
+      secLiqRaw !== null && secLiqRaw !== undefined
+        ? Math.max(-3, Math.min(4, secLiqRaw / 25))
+        : 0;
+    const regimePenalty = stock.marketRegime === 'BEARISH' && isBuy ? -2 : 0;
+
     const expectedGain = this.getExpectedGainPercent(stock);
 
-    // Multi-factor composite: Signal weight (10x) + R:R (4x) + Volume ratio (3x) + RSI sweet spot + Expected gain
-    return (signalWeight * 10) + (Math.min(rr, 6) * 4) + (Math.min(volumeRatio, 5) * 3) + rsiScore + (Math.min(Math.abs(expectedGain), 10) * 0.5);
+    // Multi-factor composite: Signal weight (10x) + R:R (4x) + Pace Volume ratio (3x) + RSI sweet spot + Sector Liquidity + Expected gain + Regime
+    return (signalWeight * 10) + (Math.min(rr, 6) * 4) + (Math.min(volumeRatio, 5) * 3) + rsiScore + secLiqBonus + (Math.min(Math.abs(expectedGain), 10) * 0.5) + regimePenalty;
   }
 
   getRiskRewardRatio(stock: StockAnalysisResult): number {

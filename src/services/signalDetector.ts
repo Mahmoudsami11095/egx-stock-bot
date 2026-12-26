@@ -15,8 +15,10 @@ import {
 import { StockMeta, getStockFxSensitivity, BASE_USD_EGP_RATE } from '../constants/stocks';
 import {
   applyHardVetoes,
+  computeIntradayRecommendation,
   computeInvestorFlowScore,
   computeStructuralTradePlan,
+  computeWeeklyRecommendation,
   evaluateCatalystStatus,
   getCairoDateParts,
   resolveCanonicalSector,
@@ -24,6 +26,7 @@ import {
   scoreMacroContext,
   scoreMomentumAndTiming,
   scoreSectorAndRelativeStrength,
+  scoreSectorLiquidity,
   scoreTrendAndStructure,
   scoreVolumeAndLiquidity,
   weightedAverage,
@@ -116,6 +119,7 @@ export class SignalDetectorService {
     const trendStructure = scoreTrendAndStructure(quote, indicators);
     const momentumTiming = scoreMomentumAndTiming(quote, indicators, trendStructure.score);
     const volumeLiquidity = scoreVolumeAndLiquidity(quote, indicators, investorFlowScore);
+    const sectorLiquidity = scoreSectorLiquidity(sectorContext);
     const sectorRelativeStrength = scoreSectorAndRelativeStrength(
       quote,
       indicators,
@@ -142,6 +146,7 @@ export class SignalDetectorService {
       trendStructure,
       momentumTiming,
       volumeLiquidity,
+      sectorLiquidity,
       sectorRelativeStrength,
       fundamentalValuation,
       macroContext,
@@ -152,6 +157,7 @@ export class SignalDetectorService {
       { key: 'trendStructure', p: trendStructure },
       { key: 'momentumTiming', p: momentumTiming },
       { key: 'volumeLiquidity', p: volumeLiquidity },
+      { key: 'sectorLiquidity', p: sectorLiquidity },
       { key: 'sectorRelativeStrength', p: sectorRelativeStrength },
       { key: 'fundamentalValuation', p: fundamentalValuation },
       { key: 'macroContext', p: macroContext },
@@ -259,116 +265,31 @@ export class SignalDetectorService {
     const devaluationPct = Math.max(0, (usdEgpRate - BASE_USD_EGP_RATE) / BASE_USD_EGP_RATE);
     const devaluationAdjustment = Number((1 + fxSensitivity * devaluationPct).toFixed(3));
 
-    // ─── 6. INTRADAY SCALPING ALGORITHM (FIXED PIVOT + DIRECTIONAL VOLUME) ───
-    const dayHigh = quote.dayHigh || price;
-    const dayLow = quote.dayLow || price;
-    const prevClose = quote.previousClose || price;
-    const pivotPoint =
-      indicators.vwap && indicators.vwap > 0
-        ? indicators.vwap
-        : indicators.pivotMiddle && indicators.pivotMiddle > 0
-        ? indicators.pivotMiddle
-        : (dayHigh + dayLow + prevClose) / 3;
+    // ─── 6. INTRADAY SCALPING ENGINE (15m/60m + PACE RVOL + RISK GATES) ─────
+    const evalTime = benchmarkContext?.evaluationTime ?? new Date();
+    const intradayResult = computeIntradayRecommendation({
+      quote,
+      indicators,
+      marketRegime,
+      sectorLiquidityScore: sectorLiquidity.score,
+      sectorContext,
+      activeVetoes,
+      now: evalTime,
+    });
 
-    const r1 = indicators.pivotR1 ?? (2 * pivotPoint - dayLow);
-    const r2 = indicators.pivotR2 ?? (pivotPoint + (dayHigh - dayLow));
-    const r3 = pivotPoint + 2 * (dayHigh - dayLow);
-    const s1 = indicators.pivotS1 ?? (2 * pivotPoint - dayHigh);
-    const s2 = indicators.pivotS2 ?? (pivotPoint - (dayHigh - dayLow));
-    const s3 = pivotPoint - 2 * (dayHigh - dayLow);
-
-    let intradayScore = 0;
-    const intradayReasons: string[] = [];
-
-    // Price vs Anchor Pivot/VWAP
-    if (price > pivotPoint) {
-      intradayScore += 1;
-      intradayReasons.push(`السعر يتداول أعلى نقطة الارتكاز/VWAP (${pivotPoint.toFixed(2)}) - إيجابي لحظياً`);
-    } else if (price < pivotPoint) {
-      intradayScore -= 1;
-      intradayReasons.push(`السعر يتداول أسفل نقطة الارتكاز/VWAP (${pivotPoint.toFixed(2)}) - سلبي لحظياً`);
-    }
-
-    // Directional Volume Velocity (fixes direction-blind intraday volume!)
-    const chg = quote.changePercent || 0;
-    if (indicators.volumeSpike) {
-      if (chg > 0) {
-        intradayScore += 1.5;
-        intradayReasons.push(`🔥 سيولة شرائية عالية (${indicators.volumeRatio}x المتوسط)`);
-      } else if (chg < 0) {
-        intradayScore -= 1.5;
-        intradayReasons.push(`🚨 سيولة بيعية عالية (${indicators.volumeRatio}x المتوسط)`);
-      }
-    } else if (indicators.volumeRatio < 0.5) {
-      intradayScore -= 0.5;
-      intradayReasons.push(`ضعف في السيولة اللحظية (${indicators.volumeRatio}x المتوسط)`);
-    }
-
-    // Momentum (RSI)
-    if (indicators.rsi > 55 && indicators.rsi < 70) {
-      intradayScore += 0.5;
-      intradayReasons.push(`عزم إيجابي متصاعد (RSI: ${indicators.rsi.toFixed(1)})`);
-    } else if (indicators.rsi < 30) {
-      intradayScore += 0.5;
-      intradayReasons.push(`تشبع بيعي - فرصة ارتداد لحظي (RSI: ${indicators.rsi.toFixed(1)})`);
-    } else if (indicators.rsi > 75) {
-      intradayScore -= 1;
-      intradayReasons.push(`تشبع شرائي خطر للمضارب (RSI: ${indicators.rsi.toFixed(1)})`);
-    }
-
-    // Trend (MACD)
-    if (indicators.macd?.macd !== undefined && indicators.macd?.signal !== undefined) {
-      if (indicators.macd.macd > indicators.macd.signal) {
-        intradayScore += 0.5;
-      } else {
-        intradayScore -= 0.5;
-      }
-    }
-
-    intradayScore = Math.max(-3, Math.min(3, Number(intradayScore.toFixed(2))));
-
-    let intradaySignal: SignalType = 'NEUTRAL';
-    if (intradayScore >= 2) intradaySignal = 'STRONG_BUY';
-    else if (intradayScore >= 1) intradaySignal = 'BUY';
-    else if (intradayScore <= -2) intradaySignal = 'STRONG_SELL';
-    else if (intradayScore <= -1) intradaySignal = 'SELL';
-
-    // Block intraday BUY/STRONG_BUY when limit-locked or illiquid
-    if (
-      (intradaySignal === 'BUY' || intradaySignal === 'STRONG_BUY') &&
-      (activeVetoes.includes('EGX_LIMIT_LOCKED') || activeVetoes.includes('LOW_LIQUIDITY_VETO'))
-    ) {
-      intradaySignal = 'NEUTRAL';
-      intradayReasons.push('🛑 تم حجب التوصية اللحظية بسبب قيد السيولة أو الحد السعري.');
-    }
-
-    const intradayEntry = Number(price.toFixed(2));
-    let tp1 = Number(r1.toFixed(2));
-    let tp2 = Number(r2.toFixed(2));
-    let tp3 = Number(r3.toFixed(2));
-    let sl = 0;
-
-    if (intradaySignal === 'SELL' || intradaySignal === 'STRONG_SELL') {
-      tp1 = Number(s1.toFixed(2));
-      tp2 = Number(s2.toFixed(2));
-      tp3 = Number(s3.toFixed(2));
-      const rawStop = price < pivotPoint ? pivotPoint : r1;
-      const minStop = price * 1.0075;
-      const maxStop = price * 1.02;
-      sl = Number(Math.max(minStop, Math.min(rawStop, maxStop)).toFixed(2));
-    } else {
-      const rawStop = price > pivotPoint ? pivotPoint : s1;
-      const minStopPrice = price * 0.98;   // max 2.0% loss
-      const maxStopPrice = price * 0.9925; // min 0.75% stop distance
-      sl = Number(Math.min(maxStopPrice, Math.max(rawStop, minStopPrice)).toFixed(2));
-    }
-
-    const intradayStopLoss = sl;
-    const intradayTarget = intradaySignal === 'STRONG_BUY' ? tp2 : tp1;
-
-    if (intradayReasons.length === 0) {
-      intradayReasons.push(`حركة عرضية وضعف في الزخم اللحظي`);
-    }
+    // ─── 6B. WEEKLY (1 - 4 WEEKS) SWING ENGINE ──────────────────────────────
+    const weeklyRec = computeWeeklyRecommendation({
+      quote,
+      indicators,
+      fairValue,
+      fairValueConfidence,
+      marketRegime,
+      benchmarkContext,
+      sectorContext,
+      volumeLiquidityScore: volumeLiquidity.score,
+      sectorLiquidityScore: sectorLiquidity.score,
+      activeVetoes,
+    });
 
     // ─── 7. ALIGNED SHORT-TERM & LONG-TERM RECOMMENDATIONS ───────────────────
     let stAction = 'احتفاظ (Hold)';
@@ -477,15 +398,19 @@ export class SignalDetectorService {
       fxSensitivity,
       devaluationAdjustment,
       liquidityCapWarning: vetoResult.liquidityCapWarning,
-      intradaySignal,
-      intradayScore,
-      intradayReasons,
-      intradayEntry,
-      intradayTarget,
-      intradayStopLoss,
-      intradayTp1: tp1,
-      intradayTp2: tp2,
-      intradayTp3: tp3,
+      intradaySignal: intradayResult.intradaySignal,
+      intradayScore: intradayResult.intradayScore,
+      intradayReasons: intradayResult.intradayReasons,
+      intradayEntry: intradayResult.intradayEntry,
+      intradayTarget: intradayResult.intradayTarget,
+      intradayStopLoss: intradayResult.intradayStopLoss,
+      intradayTp1: intradayResult.intradayTp1,
+      intradayTp2: intradayResult.intradayTp2,
+      intradayTp3: intradayResult.intradayTp3,
+      intradayRvol: intradayResult.intradayRvol,
+      intradayRiskReward: intradayResult.intradayRiskReward,
+      intradayLateSessionWarning: intradayResult.intradayLateSessionWarning,
+      weeklyRec,
       shortTermRec,
       longTermRec,
     };

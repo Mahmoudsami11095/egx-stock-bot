@@ -387,7 +387,10 @@ export async function fetchSectorRotationSnapshot(): Promise<SectorRotationSnaps
     turnover: number;
     liquiditySharePercent: number;
     avgVolumeSurge: number;
+    turnoverRatio: number;
+    directionalFlowRatio: number;
     avgPriceChange: number;
+    stocksCount: number;
     avgRsi?: number;
     breadthAboveEma50Percent: number;
     rotationPhase: SectorRotationPhase;
@@ -409,6 +412,27 @@ export async function fetchSectorRotationSnapshot(): Promise<SectorRotationSnaps
       active.length > 0
         ? Number((active.reduce((s, x) => s + x.volume / x.avgVol10d, 0) / active.length).toFixed(2))
         : 1.0;
+
+    let matchedCurrTurnover = 0;
+    let matchedExpectedTurnover = 0;
+    let upTurnover = 0;
+    let downTurnover = 0;
+    for (const x of stocks) {
+      if (x.avgVol10d > 0 && x.close > 0) {
+        matchedCurrTurnover += x.turnover;
+        matchedExpectedTurnover += x.avgVol10d * x.close;
+      }
+      if (x.changePercent > 0.15) upTurnover += x.turnover;
+      else if (x.changePercent < -0.15) downTurnover += x.turnover;
+    }
+    const turnoverRatio =
+      matchedExpectedTurnover > 0
+        ? Number((matchedCurrTurnover / matchedExpectedTurnover).toFixed(2))
+        : avgVolumeSurge;
+    const directionalFlowRatio =
+      turnover > 0
+        ? Number(Math.max(-1, Math.min(1, (upTurnover - downTurnover) / turnover)).toFixed(3))
+        : 0;
 
     const avgPriceChange =
       stocks.length > 0
@@ -449,7 +473,10 @@ export async function fetchSectorRotationSnapshot(): Promise<SectorRotationSnaps
       turnover,
       liquiditySharePercent,
       avgVolumeSurge,
+      turnoverRatio,
+      directionalFlowRatio,
       avgPriceChange,
+      stocksCount: stocks.length,
       avgRsi,
       breadthAboveEma50Percent,
       rotationPhase,
@@ -501,6 +528,11 @@ export async function fetchSectorRotationSnapshot(): Promise<SectorRotationSnaps
       avgVolumeSurge: s.avgVolumeSurge,
       inflowRank: idx + 1,
       totalSectors,
+      totalTurnoverEgp: Math.round(s.turnover),
+      turnoverRatio: s.turnoverRatio,
+      directionalFlowRatio: s.directionalFlowRatio,
+      avgPriceChange: s.avgPriceChange,
+      stocksCount: s.stocksCount,
       perfW: s.perfW,
       perf1M: s.perf1M,
       perf3M: s.perf3M,

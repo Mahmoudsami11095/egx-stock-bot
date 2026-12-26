@@ -636,6 +636,7 @@ export function runPillarAblation(
     'trendStructure',
     'momentumTiming',
     'volumeLiquidity',
+    'sectorLiquidity',
     'sectorRelativeStrength',
     'fundamentalValuation',
     'macroContext',

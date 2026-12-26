@@ -24,10 +24,11 @@ const PROFILES: Profile[] = [
   {
     name: 'A_Baseline',
     weights: {
-      trendStructure: 0.25,
-      momentumTiming: 0.15,
-      volumeLiquidity: 0.20,
-      sectorRelativeStrength: 0.15,
+      trendStructure: 0.22,
+      momentumTiming: 0.14,
+      volumeLiquidity: 0.16,
+      sectorLiquidity: 0.10,
+      sectorRelativeStrength: 0.13,
       fundamentalValuation: 0.15,
       macroContext: 0.10,
     },
@@ -36,10 +37,11 @@ const PROFILES: Profile[] = [
   {
     name: 'B_RS_Momentum',
     weights: {
-      trendStructure: 0.20,
-      momentumTiming: 0.20,
-      volumeLiquidity: 0.20,
-      sectorRelativeStrength: 0.20,
+      trendStructure: 0.18,
+      momentumTiming: 0.18,
+      volumeLiquidity: 0.16,
+      sectorLiquidity: 0.10,
+      sectorRelativeStrength: 0.18,
       fundamentalValuation: 0.10,
       macroContext: 0.10,
     },
@@ -48,10 +50,11 @@ const PROFILES: Profile[] = [
   {
     name: 'C_Selective',
     weights: {
-      trendStructure: 0.25,
-      momentumTiming: 0.15,
-      volumeLiquidity: 0.20,
-      sectorRelativeStrength: 0.15,
+      trendStructure: 0.22,
+      momentumTiming: 0.14,
+      volumeLiquidity: 0.16,
+      sectorLiquidity: 0.10,
+      sectorRelativeStrength: 0.13,
       fundamentalValuation: 0.15,
       macroContext: 0.10,
     },
@@ -61,9 +64,10 @@ const PROFILES: Profile[] = [
     name: 'D_Vol_RS',
     weights: {
       trendStructure: 0.15,
-      momentumTiming: 0.20,
-      volumeLiquidity: 0.25,
-      sectorRelativeStrength: 0.20,
+      momentumTiming: 0.18,
+      volumeLiquidity: 0.20,
+      sectorLiquidity: 0.12,
+      sectorRelativeStrength: 0.15,
       fundamentalValuation: 0.10,
       macroContext: 0.10,
     },
@@ -72,10 +76,11 @@ const PROFILES: Profile[] = [
   {
     name: 'E_Trend_Strict',
     weights: {
-      trendStructure: 0.25,
-      momentumTiming: 0.15,
-      volumeLiquidity: 0.20,
-      sectorRelativeStrength: 0.20,
+      trendStructure: 0.23,
+      momentumTiming: 0.13,
+      volumeLiquidity: 0.16,
+      sectorLiquidity: 0.10,
+      sectorRelativeStrength: 0.18,
       fundamentalValuation: 0.10,
       macroContext: 0.10,
     },
@@ -85,9 +90,10 @@ const PROFILES: Profile[] = [
     name: 'F_MeanRev_Bal',
     weights: {
       trendStructure: 0.15,
-      momentumTiming: 0.25,
-      volumeLiquidity: 0.20,
-      sectorRelativeStrength: 0.15,
+      momentumTiming: 0.22,
+      volumeLiquidity: 0.15,
+      sectorLiquidity: 0.10,
+      sectorRelativeStrength: 0.13,
       fundamentalValuation: 0.15,
       macroContext: 0.10,
     },
@@ -232,8 +238,8 @@ async function main(): Promise<void> {
     console.log(`  OOS: ${fmtAgg(oosAgg)}`);
   }
 
-  // Aggregate 6-pillar ablation on A_Baseline across full 1Y universe
-  console.log('\n═══ Aggregate 6-Pillar Ablation (A_Baseline, Full 1Y) ═══');
+  // Aggregate 7-pillar ablation on A_Baseline across full 1Y universe
+  console.log('\n═══ Aggregate 7-Pillar Ablation (A_Baseline, Full 1Y) ═══');
   const pillarTotals = new Map<keyof PillarBreakdown, { retSum: number; winSum: number; pfSum: number; count: number }>();
 
   for (const [sym, candles] of candlesMap.entries()) {

@@ -469,6 +469,192 @@ export function scoreVolumeAndLiquidity(
   };
 }
 
+/**
+ * Pillar 4: Sector Liquidity & Capital Flow (10%)
+ * - Directional Sector Turnover Surge (45%)
+ * - Capital Concentration: Inflow Rank & Liquidity Share (30%, direction-modulated)
+ * - Net Directional Turnover Flow (25%)
+ */
+export function scoreSectorLiquidity(sectorContext?: SectorContext): PillarScoreDetail {
+  const reasons: string[] = [];
+  const missing: string[] = [];
+
+  if (!sectorContext) {
+    return {
+      score: null,
+      weight: PILLAR_WEIGHTS.sectorLiquidity,
+      completeness: 0,
+      reasons,
+      missing: ['sectorContext'],
+    };
+  }
+
+  const sectorLabel = sectorContext.nameAr || sectorContext.sectorKey;
+
+  // Determine flow direction (1 | -1 | 0)
+  let dir: 1 | -1 | 0 = 0;
+  if (isFiniteNum(sectorContext.directionalFlowRatio)) {
+    dir =
+      Math.abs(sectorContext.directionalFlowRatio) >= 0.1
+        ? sectorContext.directionalFlowRatio > 0
+          ? 1
+          : -1
+        : 0;
+  } else if (isFiniteNum(sectorContext.avgPriceChange)) {
+    dir = sectorContext.avgPriceChange > 0.2 ? 1 : sectorContext.avgPriceChange < -0.2 ? -1 : 0;
+  } else if (sectorContext.rotationPhase === 'ACCUMULATION' || sectorContext.rotationPhase === 'MARKUP') {
+    dir = 1;
+  } else if (sectorContext.rotationPhase === 'DISTRIBUTION') {
+    dir = -1;
+  } else {
+    dir = 0;
+  }
+
+  // 4A. Directional Sector Turnover Surge (45%)
+  const surge = isFiniteNum(sectorContext.turnoverRatio)
+    ? sectorContext.turnoverRatio
+    : isFiniteNum(sectorContext.avgVolumeSurge)
+    ? sectorContext.avgVolumeSurge
+    : null;
+
+  let surgeScore: number | null = null;
+  if (surge === null) {
+    missing.push('sectorTurnoverRatio');
+  } else if (dir > 0) {
+    if (surge >= 1.8) {
+      surgeScore = 90;
+      reasons.push(`🔥 طفرة سيولة شرائية قوية بالقطاع (${sectorLabel}: ${surge.toFixed(2)}x المتوسط).`);
+    } else if (surge >= 1.35) {
+      surgeScore = 70;
+      reasons.push(`🔥 تدفق سيولة قطاعية مرتفع (${sectorLabel}: ${surge.toFixed(2)}x المتوسط).`);
+    } else if (surge >= 1.1) {
+      surgeScore = 40;
+    } else if (surge >= 0.85) {
+      surgeScore = 15;
+    } else if (surge < 0.7) {
+      surgeScore = -25;
+      reasons.push(`📉 ضعف سيولة القطاع مقارنة بالمتوسط (${sectorLabel}: ${surge.toFixed(2)}x).`);
+    } else {
+      surgeScore = 0;
+    }
+  } else if (dir < 0) {
+    if (surge >= 1.8) {
+      surgeScore = -90;
+      reasons.push(`🚨 خروج سيولة قطاعية كثيف (${sectorLabel}: ${surge.toFixed(2)}x المتوسط).`);
+    } else if (surge >= 1.35) {
+      surgeScore = -70;
+      reasons.push(`🔻 ضغط بيعي سيولي مرتفع على القطاع (${sectorLabel}: ${surge.toFixed(2)}x المتوسط).`);
+    } else if (surge >= 1.1) {
+      surgeScore = -45;
+    } else if (surge >= 0.85) {
+      surgeScore = -25;
+    } else {
+      surgeScore = -20;
+    }
+  } else {
+    if (surge >= 1.4) surgeScore = 25;
+    else if (surge < 0.7) surgeScore = -25;
+    else surgeScore = 0;
+  }
+
+  // 4B. Sector Capital Concentration: Inflow Rank & Liquidity Share (30%)
+  let rankScore: number | null = null;
+  if (
+    isFiniteNum(sectorContext.inflowRank) &&
+    isFiniteNum(sectorContext.totalSectors) &&
+    sectorContext.totalSectors >= 2
+  ) {
+    const pct = clamp((sectorContext.totalSectors - sectorContext.inflowRank) / (sectorContext.totalSectors - 1), 0, 1);
+    rankScore = clamp((pct - 0.5) * 160, -80, 80);
+  } else {
+    missing.push('sectorInflowRank');
+  }
+
+  let shareScore: number | null = null;
+  if (
+    isFiniteNum(sectorContext.liquiditySharePercent) &&
+    isFiniteNum(sectorContext.totalSectors) &&
+    sectorContext.totalSectors >= 1
+  ) {
+    const equalShare = 100 / Math.max(sectorContext.totalSectors, 1);
+    const relShare = sectorContext.liquiditySharePercent / equalShare;
+    shareScore = clamp((relShare - 1.0) * 65, -75, 85);
+  } else {
+    missing.push('sectorLiquidityShare');
+  }
+
+  const rawConcentration = weightedAverage([
+    { score: rankScore, weight: 0.55 },
+    { score: shareScore, weight: 0.45 },
+  ]).score;
+
+  let concentrationScore: number | null = null;
+  if (rawConcentration !== null) {
+    if (dir < 0 && rawConcentration > 0) {
+      if (isFiniteNum(sectorContext.directionalFlowRatio) && sectorContext.directionalFlowRatio <= -0.35) {
+        concentrationScore = Number((-0.75 * rawConcentration).toFixed(2));
+      } else {
+        concentrationScore = Number((-0.4 * rawConcentration).toFixed(2));
+      }
+    } else {
+      concentrationScore = rawConcentration;
+    }
+  }
+
+  if (
+    isFiniteNum(sectorContext.inflowRank) &&
+    isFiniteNum(sectorContext.totalSectors) &&
+    sectorContext.totalSectors >= 2
+  ) {
+    const shareText = isFiniteNum(sectorContext.liquiditySharePercent)
+      ? `${sectorContext.liquiditySharePercent.toFixed(1)}%`
+      : 'N/A';
+    if (
+      sectorContext.inflowRank <= Math.max(3, Math.ceil(sectorContext.totalSectors * 0.25)) &&
+      dir >= 0
+    ) {
+      reasons.push(
+        `💧 سيولة قطاعية متصدرة (${sectorLabel}: حصة ${shareText} | ترتيب #${sectorContext.inflowRank}/${sectorContext.totalSectors}).`
+      );
+    } else if (sectorContext.inflowRank >= Math.ceil(sectorContext.totalSectors * 0.75)) {
+      reasons.push(
+        `⚠️ قطاع ضعيف السيولة (${sectorLabel}: حصة ${shareText} | ترتيب #${sectorContext.inflowRank}/${sectorContext.totalSectors}).`
+      );
+    }
+  }
+
+  // 4C. Net Directional Turnover Flow (25%)
+  let dirFlowScore: number | null = null;
+  if (isFiniteNum(sectorContext.directionalFlowRatio)) {
+    dirFlowScore = Number(clamp(sectorContext.directionalFlowRatio * 100, -100, 100).toFixed(2));
+    if (sectorContext.directionalFlowRatio >= 0.4) {
+      reasons.push(
+        `🌊 تدفق سيولة قطاعية شرائية صافية (${Math.round(((sectorContext.directionalFlowRatio + 1) / 2) * 100)}% من تداولات القطاع صاعدة).`
+      );
+    } else if (sectorContext.directionalFlowRatio <= -0.4) {
+      reasons.push(
+        `🌊 خروج سيولة قطاعية صافية (${Math.round(((1 - sectorContext.directionalFlowRatio) / 2) * 100)}% من تداولات القطاع هابطة).`
+      );
+    }
+  } else {
+    missing.push('sectorDirectionalFlow');
+  }
+
+  const overall = weightedAverage([
+    { score: surgeScore, weight: 0.45 },
+    { score: concentrationScore, weight: 0.30 },
+    { score: dirFlowScore, weight: 0.25 },
+  ]);
+
+  return {
+    score: overall.score,
+    weight: PILLAR_WEIGHTS.sectorLiquidity,
+    completeness: overall.completeness,
+    reasons,
+    missing,
+  };
+}
+
 function computeExcessPerformance(
   stock: { perfW?: number; perf1M?: number; perf3M?: number },
   bench: { perfW?: number; perf1M?: number; perf3M?: number }
@@ -603,7 +789,7 @@ export function scoreSectorAndRelativeStrength(
         ? 'تشبع وجني أرباح'
         : 'بناء قاعدة';
     reasons.push(
-      `🔄 قطاع ${sectorContext.nameAr || sectorContext.sectorKey}: ${phaseLabel} (اتساع ${sectorContext.breadthAboveEma50Percent}% > EMA50 | ترتيب السيولة #${sectorContext.inflowRank}/${sectorContext.totalSectors}).`
+      `🔄 قطاع ${sectorContext.nameAr || sectorContext.sectorKey}: ${phaseLabel} (اتساع ${sectorContext.breadthAboveEma50Percent}% > EMA50).`
     );
   } else {
     missing.push('sectorRotation');

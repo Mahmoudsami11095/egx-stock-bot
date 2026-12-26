@@ -74,10 +74,11 @@ export function formatSignalCard(analysis: StockAnalysisResult, shariaInfo?: Sha
   const atrStr = indicators.atr !== undefined ? `${indicators.atr} ج.م` : 'N/A';
 
   const pillarsSection = pillarBreakdown
-    ? `\n<b>🧩 تفصيل الركائز الست (-100 إلى +100):</b>\n` +
+    ? `\n<b>🧩 تفصيل الركائز السبع (-100 إلى +100):</b>\n` +
       `• ${formatPillarScore('الاتجاه', pillarBreakdown.trendStructure.score)} | ${formatPillarScore('الزخم', pillarBreakdown.momentumTiming.score)}\n` +
-      `• ${formatPillarScore('السيولة', pillarBreakdown.volumeLiquidity.score)} | ${formatPillarScore('القوة النسبية', pillarBreakdown.sectorRelativeStrength.score)}\n` +
-      `• ${formatPillarScore('الأساسيات', pillarBreakdown.fundamentalValuation.score)} | ${formatPillarScore('الماكرو', pillarBreakdown.macroContext.score)}\n`
+      `• ${formatPillarScore('سيولة السهم', pillarBreakdown.volumeLiquidity.score)} | ${formatPillarScore('سيولة القطاع', pillarBreakdown.sectorLiquidity?.score)}\n` +
+      `• ${formatPillarScore('القوة النسبية', pillarBreakdown.sectorRelativeStrength.score)} | ${formatPillarScore('الأساسيات', pillarBreakdown.fundamentalValuation.score)}\n` +
+      `• ${formatPillarScore('الماكرو', pillarBreakdown.macroContext.score)}\n`
     : '';
 
   const vetoesSection =
@@ -97,6 +98,9 @@ export function formatSignalCard(analysis: StockAnalysisResult, shariaInfo?: Sha
       : '';
 
   const rr2Text = riskRewardToTp2 !== undefined ? ` (TP2: <code>1:${riskRewardToTp2}</code>)` : '';
+  const weeklyLine = analysis.weeklyRec
+    ? `\n<b>📅 التداول الأسبوعي (1-4 أسابيع):</b> ${analysis.weeklyRec.action} (النتيجة: <code>${analysis.weeklyRec.score > 0 ? '+' : ''}${analysis.weeklyRec.score}/100</code> | هدف 1: <code>${analysis.weeklyRec.target1}</code> | وقف: <code>${analysis.weeklyRec.stopLoss}</code> | R:R: <code>1:${analysis.weeklyRec.riskRewardRatio}</code>)\n`
+    : '';
   const idFooter = signalId ? ` | ID: <code>${signalId}</code>` : '';
   const provLine = analysis.fundamentalProvenance ? ` | المصدر: <i>${analysis.fundamentalProvenance}</i>` : '';
   const sectorLine = analysis.sectorContext
@@ -108,7 +112,7 @@ export function formatSignalCard(analysis: StockAnalysisResult, shariaInfo?: Sha
           : analysis.sectorContext.rotationPhase === 'DISTRIBUTION'
           ? '⚠️ تشبع وجني أرباح'
           : '💤 بناء قاعدة'
-      } | اتساع: <code>${analysis.sectorContext.breadthAboveEma50Percent}%</code> | ترتيب السيولة: <code>#${analysis.sectorContext.inflowRank}/${analysis.sectorContext.totalSectors}</code>`
+      } | اتساع: <code>${analysis.sectorContext.breadthAboveEma50Percent}%</code> | حصة السيولة: <code>${analysis.sectorContext.liquiditySharePercent}%</code> | ترتيب السيولة: <code>#${analysis.sectorContext.inflowRank}/${analysis.sectorContext.totalSectors}</code>`
     : '';
 
   return `
@@ -137,7 +141,7 @@ ${reasons.map((r) => `• ${r}`).join('\n')}
 ${tp3Line}• 🛑 <b>وقف الخسارة (Stop Loss):</b> <code>${suggestedStopLoss} ج.م</code>
 • 💰 <b>حجم المحفظة المقترح:</b> <code>${positionSizePercent}%</code> من إجمالي المحفظة
 • ⚖️ <b>نسبة العائد للمخاطرة (Risk/Reward):</b> <code>1:${riskRewardRatio}</code>${rr2Text}
-
+${weeklyLine}
 ⚠️ <i>إخلاء مسؤولية: التحليل رقمي آلي وليس توصية استثمارية ملزمة. رأس المال المستثمر في خطر. الفحص الشرعي آلي ولا يغني عن استشارة هيئة شريعة معتمدة.</i>
 ⏰ <i>توقيت الفحص: ${formatCairoTimestamp(analysis.timestamp ? new Date(analysis.timestamp) : new Date())}${idFooter}</i>
 `.trim();

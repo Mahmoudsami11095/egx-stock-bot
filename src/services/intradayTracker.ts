@@ -3,7 +3,7 @@ import path from 'path';
 import { IntradayTrade, StockAnalysisResult } from '../types/stock';
 import { logger } from './logger';
 import { TelegramBotService } from '../bot/telegramBot';
-import { getCairoDateParts, isEgxAfterClose, isEgxMarketOpen } from './signals/egxCalendar';
+import { getCairoDateParts, isEgxAfterClose, isEgxLateSessionCutoff, isEgxMarketOpen } from './signals/egxCalendar';
 
 export class IntradayTrackerService {
   private filePath: string;
@@ -227,7 +227,9 @@ export class IntradayTrackerService {
       await this.closeEndOfDayTrades(priceMap, telegramBot, nowDate);
     }
 
-    const canOpenNew = isEgxMarketOpen(nowDate) || process.env.ALLOW_OFF_HOURS_INTRADAY === 'true';
+    const canOpenNew =
+      (isEgxMarketOpen(nowDate) && !isEgxLateSessionCutoff(nowDate)) ||
+      process.env.ALLOW_OFF_HOURS_INTRADAY === 'true';
 
     for (const analysis of analyses) {
       const symbol = analysis.quote.symbol;
@@ -246,9 +248,13 @@ export class IntradayTrackerService {
         );
         if (closed) updated = true;
       } else if (canOpenNew) {
-        // Block intraday BUY/STRONG_BUY when limit-locked or illiquid
+        // Block intraday BUY/STRONG_BUY when limit-locked, illiquid, or suspended
         const vetoes = analysis.activeVetoes || [];
-        if (vetoes.includes('EGX_LIMIT_LOCKED') || vetoes.includes('LOW_LIQUIDITY_VETO')) {
+        if (
+          vetoes.includes('EGX_LIMIT_LOCKED') ||
+          vetoes.includes('LOW_LIQUIDITY_VETO') ||
+          vetoes.includes('SUSPENDED_VETO')
+        ) {
           continue;
         }
 

@@ -620,7 +620,19 @@ export class DataFetcherService {
         'net_margin',
         'operating_margin',
         'free_cash_flow_ttm',
-        'total_revenue_yoy_growth_ttm'
+        'total_revenue_yoy_growth_ttm',
+        // Multi-timeframe intraday (15m/60m) & weekly (1W) columns (live-verified HTTP 200)
+        'RSI|15',
+        'MACD.macd|15',
+        'MACD.signal|15',
+        'EMA20|15',
+        'EMA20|60',
+        'ATR|15',
+        'EMA10|1W',
+        'MACD.macd|1W',
+        'MACD.signal|1W',
+        'ATR|1W',
+        'ADX|1W'
       ]
     });
 
@@ -747,7 +759,19 @@ export class DataFetcherService {
                 netMarginRaw,
                 operatingMarginRaw,
                 freeCashFlowTtmRaw,
-                revenueGrowthYoyRaw
+                revenueGrowthYoyRaw,
+                // Multi-timeframe intraday (15m/60m) & weekly (1W) fields
+                rsi15mRaw,
+                macd15mRaw,
+                macdSignal15mRaw,
+                ema20_15mRaw,
+                ema20_60mRaw,
+                atr15mRaw,
+                ema10WeeklyRaw,
+                macdWeeklyRaw,
+                macdSignalWeeklyRaw,
+                atrWeeklyRaw,
+                adxWeeklyRaw
               ] = row.d;
 
               const currentPrice = Number((closePrice || 0).toFixed(2));
@@ -892,6 +916,17 @@ export class DataFetcherService {
                 revenueGrowthYoy: optNum(revenueGrowthYoyRaw, 2),
                 fundamentalProvenance: enrichedFund.provenance,
                 newsSentimentScore: cachedNewsSentiment.get(symUpper)?.score ?? undefined,
+                rsi15m: optNum(rsi15mRaw, 2),
+                macd15m: optNum(macd15mRaw, 4),
+                macdSignal15m: optNum(macdSignal15mRaw, 4),
+                ema20_15m: optNum(ema20_15mRaw, 2),
+                ema20_60m: optNum(ema20_60mRaw, 2),
+                atr15m: optNum(atr15mRaw, 2),
+                ema10Weekly: optNum(ema10WeeklyRaw, 2),
+                macdWeekly: optNum(macdWeeklyRaw, 4),
+                macdSignalWeekly: optNum(macdSignalWeeklyRaw, 4),
+                atrWeekly: optNum(atrWeeklyRaw, 2),
+                adxWeekly: optNum(adxWeeklyRaw, 2),
               };
 
               // Fair value via unified multi-model engine (single source of truth)

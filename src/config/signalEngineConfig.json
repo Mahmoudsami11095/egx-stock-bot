@@ -1,11 +1,42 @@
 {
   "weights": {
-    "trendStructure": 0.25,
-    "momentumTiming": 0.15,
-    "volumeLiquidity": 0.20,
-    "sectorRelativeStrength": 0.15,
+    "trendStructure": 0.22,
+    "momentumTiming": 0.14,
+    "volumeLiquidity": 0.16,
+    "sectorLiquidity": 0.10,
+    "sectorRelativeStrength": 0.13,
     "fundamentalValuation": 0.15,
     "macroContext": 0.10
+  },
+  "intraday": {
+    "sectorLiquidityWeight": 0.75,
+    "minRr": 1.5,
+    "minRrTp2": 2.0,
+    "lateEntryCutoffHour": 13,
+    "lateEntryCutoffMinute": 45,
+    "riskOffBuyCutoff": 1.5,
+    "riskOffStrongBuyCutoff": 2.5
+  },
+  "weekly": {
+    "weights": {
+      "weeklyTrend": 0.30,
+      "weeklyMomentum": 0.20,
+      "signalLiquidity": 0.15,
+      "sectorLiquidity": 0.12,
+      "weeklyRelativeStrength": 0.15,
+      "macroValuationGuard": 0.08
+    },
+    "thresholds": {
+      "strongBuy": 58,
+      "buy": 25,
+      "trim": -15,
+      "sell": -35,
+      "strongSell": -58,
+      "riskOffBuy": 40,
+      "riskOffStrongBuy": 72
+    },
+    "minRrTp1": 1.8,
+    "minRrTp2": 2.2
   },
   "thresholds": {
     "strongBuy": 60,

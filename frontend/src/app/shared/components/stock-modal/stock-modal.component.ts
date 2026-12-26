@@ -44,11 +44,11 @@ import { StockAnalysisResult, SignalType } from '../../../core/models/stock.mode
           </div>
         </div>
 
-        <!-- 🧩 SECTION 0: بطاقة تقييم الركائز الست وتدوير القطاع (6-Pillar Scorecard) -->
+        <!-- 🧩 SECTION 0: بطاقة تقييم الركائز السبع وتدوير القطاع (7-Pillar Scorecard) -->
         <div *ngIf="stock.pillarBreakdown" class="glass-card p-5 rounded-3xl border border-indigo-500/30 bg-gradient-to-br from-indigo-500/5 via-darkCard to-darkBg space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2 border-b border-darkBorder pb-3">
             <h3 class="text-base font-black text-indigo-300 flex items-center gap-2">
-              <i class="pi pi-th-large text-indigo-400 text-lg"></i> بطاقة تقييم الركائز الست (-100 إلى +100)
+              <i class="pi pi-th-large text-indigo-400 text-lg"></i> بطاقة تقييم الركائز السبع (-100 إلى +100)
             </h3>
             <span *ngIf="stock.dataCompletenessPercent !== undefined" class="text-[11px] text-gray-400 font-bold">
               اكتمال البيانات: <strong class="text-white">{{ stock.dataCompletenessPercent }}%</strong>
@@ -77,8 +77,10 @@ import { StockAnalysisResult, SignalType } from '../../../core/models/stock.mode
                 {{ getSectorPhaseLabel(stock.sectorContext.rotationPhase) }}
               </span>
             </div>
-            <div class="flex items-center gap-3 text-[11px] text-gray-300 font-semibold">
+            <div class="flex flex-wrap items-center gap-3 text-[11px] text-gray-300 font-semibold">
               <span>اتساع: <strong class="text-white">{{ stock.sectorContext.breadthAboveEma50Percent }}%</strong> &gt; EMA50</span>
+              <span>حصة السيولة: <strong class="text-emerald-300">{{ stock.sectorContext.liquiditySharePercent }}%</strong></span>
+              <span>تدفق: <strong class="text-amber-300">{{ stock.sectorContext.turnoverRatio ?? stock.sectorContext.avgVolumeSurge }}x</strong></span>
               <span>ترتيب السيولة: <strong class="text-cyanAccent">#{{ stock.sectorContext.inflowRank }}/{{ stock.sectorContext.totalSectors }}</strong></span>
             </div>
           </div>
@@ -299,7 +301,42 @@ import { StockAnalysisResult, SignalType } from '../../../core/models/stock.mode
             </h3>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <!-- Weekly (1-4 weeks) -->
+            <div *ngIf="stock.weeklyRec" class="bg-darkBg/80 p-4 rounded-2xl border border-darkBorder border-t-4 border-t-cyan-400 space-y-3 relative overflow-hidden flex flex-col">
+              <div class="absolute -right-6 -top-6 w-16 h-16 bg-cyan-500/10 rounded-full blur-xl"></div>
+
+              <div class="flex items-start justify-between relative z-10">
+                <div>
+                  <span class="text-[10px] text-gray-400 font-bold tracking-wide uppercase">التداول الأسبوعي ({{ stock.weeklyRec.horizonLabel }})</span>
+                  <h4 class="text-base font-black text-white mt-0.5">{{ stock.weeklyRec.action }}</h4>
+                </div>
+                <span class="px-2 py-1 text-[10px] font-bold rounded-md bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 whitespace-nowrap ml-2">
+                  {{ stock.weeklyRec.badge }}
+                </span>
+              </div>
+
+              <div class="text-xs font-bold" [ngClass]="stock.weeklyRec.score >= 25 ? 'text-cyan-300' : stock.weeklyRec.score <= -15 ? 'text-rose-400' : 'text-amber-300'">
+                النتيجة الأسبوعية: {{ stock.weeklyRec.score > 0 ? '+' : '' }}{{ stock.weeklyRec.score }}/100
+              </div>
+
+              <p class="text-[11px] text-gray-300 leading-relaxed flex-1">{{ stock.weeklyRec.reasons[0] }}</p>
+
+              <div class="grid grid-cols-2 gap-2 pt-2 border-t border-darkBorder mt-auto">
+                <div>
+                  <span class="block text-[10px] text-gray-500 font-bold">هدف 1 / هدف 2</span>
+                  <strong class="text-cyanAccent text-xs">{{ stock.weeklyRec.target1 }} / {{ stock.weeklyRec.target2 }}</strong>
+                </div>
+                <div>
+                  <span class="block text-[10px] text-gray-500 font-bold">وقف الخسارة (R:R 1:{{ stock.weeklyRec.riskRewardRatio }})</span>
+                  <strong class="text-roseAccent text-xs">{{ stock.weeklyRec.stopLoss }} <small class="text-[9px]">ج.م</small></strong>
+                </div>
+              </div>
+              <div class="text-[10px] text-gray-400">
+                نطاق الدخول: <strong class="text-white">{{ stock.weeklyRec.entryZone.min }} - {{ stock.weeklyRec.entryZone.max }} ج.م</strong>
+              </div>
+            </div>
+
             <!-- Short-Term (1-3 months) -->
             <div *ngIf="stock.shortTermRec" class="bg-darkBg/80 p-4 rounded-2xl border border-darkBorder border-t-4 border-t-emerald-500 space-y-3 relative overflow-hidden">
               <div class="absolute -right-6 -top-6 w-16 h-16 bg-emerald-500/10 rounded-full blur-xl"></div>
@@ -416,6 +453,20 @@ import { StockAnalysisResult, SignalType } from '../../../core/models/stock.mode
           </div>
 
           <!-- Pre-calculated Intraday Quick Summary -->
+          <div *ngIf="stock.intradaySignal" class="flex flex-wrap items-center gap-2 text-[11px]">
+            <span *ngIf="stock.intradayRvol !== undefined" class="px-2.5 py-1 rounded-full bg-orange-500/15 text-orange-300 border border-orange-500/30 font-bold">
+              الوتيرة اللحظية: {{ stock.intradayRvol }}x
+            </span>
+            <span *ngIf="stock.intradayRiskReward !== undefined" class="px-2.5 py-1 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-bold">
+              R:R لحظي: 1:{{ stock.intradayRiskReward }}
+            </span>
+            <span *ngIf="stock.indicators.rsi15m !== undefined" class="px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 font-bold">
+              RSI 15m: {{ stock.indicators.rsi15m }}
+            </span>
+            <span *ngIf="stock.intradayLateSessionWarning" class="px-2.5 py-1 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30 font-bold">
+              ⏰ قرب إغلاق الجلسة
+            </span>
+          </div>
           <div *ngIf="stock.intradaySignal" class="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
             <!-- Intraday Entry -->
             <div class="bg-darkBg/80 p-3.5 rounded-2xl border border-darkBorder space-y-1">
@@ -1027,14 +1078,24 @@ export class StockModalComponent implements OnChanges {
   getPillarCards(stock: StockAnalysisResult): Array<{ label: string; weight: number; score: number | null }> {
     const pb = stock.pillarBreakdown;
     if (!pb) return [];
-    return [
-      { label: 'الاتجاه والهيكل', weight: 25, score: pb.trendStructure.score },
-      { label: 'الزخم والتوقيت', weight: 15, score: pb.momentumTiming.score },
-      { label: 'السيولة والتدفق', weight: 20, score: pb.volumeLiquidity.score },
-      { label: 'تدوير القطاع وRS', weight: 15, score: pb.sectorRelativeStrength.score },
-      { label: 'الأساسيات والتقييم', weight: 15, score: pb.fundamentalValuation.score },
-      { label: 'الماكرو والصرف', weight: 10, score: pb.macroContext.score },
+    const cards: Array<{ label: string; weight: number; score: number | null }> = [
+      { label: 'الاتجاه والهيكل', weight: Math.round((pb.trendStructure.weight ?? 0.22) * 100), score: pb.trendStructure.score },
+      { label: 'الزخم والتوقيت', weight: Math.round((pb.momentumTiming.weight ?? 0.14) * 100), score: pb.momentumTiming.score },
+      { label: 'سيولة السهم والتدفق', weight: Math.round((pb.volumeLiquidity.weight ?? 0.16) * 100), score: pb.volumeLiquidity.score },
     ];
+    if (pb.sectorLiquidity) {
+      cards.push({
+        label: 'سيولة القطاع',
+        weight: Math.round((pb.sectorLiquidity.weight ?? 0.10) * 100),
+        score: pb.sectorLiquidity.score,
+      });
+    }
+    cards.push(
+      { label: 'تدوير القطاع وRS', weight: Math.round((pb.sectorRelativeStrength.weight ?? 0.13) * 100), score: pb.sectorRelativeStrength.score },
+      { label: 'الأساسيات والتقييم', weight: Math.round((pb.fundamentalValuation.weight ?? 0.15) * 100), score: pb.fundamentalValuation.score },
+      { label: 'الماكرو والصرف', weight: Math.round((pb.macroContext.weight ?? 0.10) * 100), score: pb.macroContext.score },
+    );
+    return cards;
   }
 
   getPillarColorClass(score: number | null): string {
