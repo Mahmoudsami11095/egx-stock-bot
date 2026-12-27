@@ -36,10 +36,32 @@ export class TelegramBotService {
 
   public async start(): Promise<void> {
     if (!this.bot) return;
-    try {
-      await this.bot.launch();
-      logger.info('🤖 Telegram Bot launched successfully!');
-    } catch (error) { logger.error(`Failed to launch Telegram Bot: ${error}`); }
+    const bot = this.bot;
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+      const timer = setTimeout(() => {
+        logger.warn('⚠️ Telegram Bot launch timed out after 10s — continuing startup in background.');
+        done();
+      }, 10_000);
+
+      bot
+        .launch(() => {
+          clearTimeout(timer);
+          logger.info('🤖 Telegram Bot launched successfully!');
+          done();
+        })
+        .catch((error) => {
+          clearTimeout(timer);
+          logger.error(`Failed to launch Telegram Bot: ${error}`);
+          done();
+        });
+    });
   }
 
   public async sendDocumentToSubscribers(filePath: string, caption?: string): Promise<void> {
