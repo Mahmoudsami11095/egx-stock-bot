@@ -2,6 +2,14 @@ import { StockAnalysisResult, SignalType } from '../types/stock';
 import { ShariaComplianceInfo } from '../services/shariaService';
 import { formatCairoTimestamp } from '../services/signals/egxCalendar';
 
+export function escapeHtml(text: string | undefined | null): string {
+  if (!text) return '';
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 export function getSignalEmoji(signal: SignalType): string {
   switch (signal) {
     case 'STRONG_BUY':
@@ -56,7 +64,7 @@ export function formatSignalCard(analysis: StockAnalysisResult, shariaInfo?: Sha
   const sign = quote.change >= 0 ? '+' : '';
   const upsideSign = fairValueUpsidePercent >= 0 ? '+' : '';
   const signalBadge = getSignalEmoji(signalType);
-  const shariaBadge = shariaInfo ? shariaInfo.statusText : '🟢 متوافق شرعياً';
+  const shariaBadge = shariaInfo ? escapeHtml(shariaInfo.statusText) : '🟢 متوافق شرعياً';
   const confidenceBadge = fairValueConfidence === 'HIGH' ? '🟢 تقييم أرباح موثق' : fairValueConfidence === 'MEDIUM' ? '🟡 تقييم متوسط الثقة' : '🟠 نطاق فني هيكلي';
   const regimeBadge =
     marketRegime === 'BULLISH'
@@ -89,7 +97,7 @@ export function formatSignalCard(analysis: StockAnalysisResult, shariaInfo?: Sha
     analysis.catalystStatus?.isSuspended
       ? `\n<b>⛔ تنبيه تداول:</b> السهم موقوف عن التداول حالياً.\n`
       : analysis.catalystStatus?.inBlackoutWindow
-      ? `\n<b>📅 حدث جوهري قريب:</b> ${analysis.catalystStatus.activeEvents[0]?.description || 'فترة حظر أرباح/توزيعات'}\n`
+      ? `\n<b>📅 حدث جوهري قريب:</b> ${escapeHtml(analysis.catalystStatus.activeEvents[0]?.description || 'فترة حظر أرباح/توزيعات')}\n`
       : '';
 
   const tp3Line =
@@ -99,12 +107,12 @@ export function formatSignalCard(analysis: StockAnalysisResult, shariaInfo?: Sha
 
   const rr2Text = riskRewardToTp2 !== undefined ? ` (TP2: <code>1:${riskRewardToTp2}</code>)` : '';
   const weeklyLine = analysis.weeklyRec
-    ? `\n<b>📅 التداول الأسبوعي (1-4 أسابيع):</b> ${analysis.weeklyRec.action} (النتيجة: <code>${analysis.weeklyRec.score > 0 ? '+' : ''}${analysis.weeklyRec.score}/100</code> | هدف 1: <code>${analysis.weeklyRec.target1}</code> | وقف: <code>${analysis.weeklyRec.stopLoss}</code> | R:R: <code>1:${analysis.weeklyRec.riskRewardRatio}</code>)\n`
+    ? `\n<b>📅 التداول الأسبوعي (1-4 أسابيع):</b> ${escapeHtml(analysis.weeklyRec.action)} (النتيجة: <code>${analysis.weeklyRec.score > 0 ? '+' : ''}${analysis.weeklyRec.score}/100</code> | هدف 1: <code>${analysis.weeklyRec.target1}</code> | وقف: <code>${analysis.weeklyRec.stopLoss}</code> | R:R: <code>1:${analysis.weeklyRec.riskRewardRatio}</code>)\n`
     : '';
-  const idFooter = signalId ? ` | ID: <code>${signalId}</code>` : '';
-  const provLine = analysis.fundamentalProvenance ? ` | المصدر: <i>${analysis.fundamentalProvenance}</i>` : '';
+  const idFooter = signalId ? ` | ID: <code>${escapeHtml(signalId)}</code>` : '';
+  const provLine = analysis.fundamentalProvenance ? ` | المصدر: <i>${escapeHtml(analysis.fundamentalProvenance)}</i>` : '';
   const sectorLine = analysis.sectorContext
-    ? `\n<b>🔄 تدوير القطاع (${analysis.sectorContext.nameAr || analysis.sectorContext.sectorKey}):</b> ${
+    ? `\n<b>🔄 تدوير القطاع (${escapeHtml(analysis.sectorContext.nameAr || analysis.sectorContext.sectorKey)}):</b> ${
         analysis.sectorContext.rotationPhase === 'ACCUMULATION'
           ? '🎯 تجميع صامت'
           : analysis.sectorContext.rotationPhase === 'MARKUP'
@@ -121,7 +129,7 @@ export function formatSignalCard(analysis: StockAnalysisResult, shariaInfo?: Sha
 <b>🌐 اتجاه السوق العام (EGX30/70):</b> ${regimeBadge}
 <b>🕌 موقف التوافق الشرعي:</b> ${shariaBadge}${sectorLine}
 
-<b>📊 تقرير التحليل متعدد العوامل لسهم ${quote.nameAr} (${quote.symbol})</b>
+<b>📊 تقرير التحليل متعدد العوامل لسهم ${escapeHtml(quote.nameAr)} (${escapeHtml(quote.symbol)})</b>
 
 💵 <b>السعر اللحظي:</b> <code>${quote.currentPrice} ج.م</code> (${icon} ${sign}${quote.changePercent}%)
 💎 <b>القيمة العادلة (Fair Value):</b> <code>${fairValue} ج.م</code> [${confidenceBadge}]${provLine} (فارق <b>${upsideSign}${fairValueUpsidePercent}%</b>)
@@ -131,7 +139,7 @@ export function formatSignalCard(analysis: StockAnalysisResult, shariaInfo?: Sha
 🛡️ <b>الدعم الهيكلي:</b> <code>${indicators.support} ج.م</code> | 🛡️ <b>المقاومة الهيكلية:</b> <code>${indicators.resistance} ج.م</code>
 ${pillarsSection}${vetoesSection}${catalystLine}
 <b>💡 أسباب التوصية:</b>
-${reasons.map((r) => `• ${r}`).join('\n')}
+${reasons.map((r) => `• ${escapeHtml(r)}`).join('\n')}
 
 ----------------------------------------
 🎯 <b>خطة التداول ونسبة المخاطرة (Trading & Risk Plan):</b>
@@ -159,7 +167,7 @@ export function formatWatchlistStatus(analyses: StockAnalysisResult[]): string {
   if (topBuys.length > 0) {
     text += `<b>⭐ أفضل الأسهم الموصى بشرائها حالياً (Top Recommended Buy Opportunities):</b>\n`;
     for (const b of topBuys) {
-      text += `🏆 <b>${b.quote.symbol} (${b.quote.nameAr}):</b> سعر <code>${b.quote.currentPrice} ج.م</code> ⬅️ قيمة عادلة <code>${b.fairValue} ج.م</code> (نمو متوقع <b>+${b.fairValueUpsidePercent}%</b>)\n`;
+      text += `🏆 <b>${escapeHtml(b.quote.symbol)} (${escapeHtml(b.quote.nameAr)}):</b> سعر <code>${b.quote.currentPrice} ج.م</code> ⬅️ قيمة عادلة <code>${b.fairValue} ج.م</code> (نمو متوقع <b>+${b.fairValueUpsidePercent}%</b>)\n`;
     }
     text += `----------------------------------------\n\n`;
   }
@@ -170,7 +178,7 @@ export function formatWatchlistStatus(analyses: StockAnalysisResult[]): string {
     const signalBadge = getSignalEmoji(a.signalType);
     const upsideSign = a.fairValueUpsidePercent >= 0 ? '+' : '';
 
-    text += `<b>${icon} ${a.quote.symbol} - ${a.quote.nameAr}</b>\n`;
+    text += `<b>${icon} ${escapeHtml(a.quote.symbol)} - ${escapeHtml(a.quote.nameAr)}</b>\n`;
     text += `السعر اللحظي: <code>${a.quote.currentPrice} ج.م</code> (${sign}${a.quote.changePercent}%)\n`;
     text += `💎 <b>القيمة العادلة:</b> <code>${a.fairValue} ج.م</code> (فارق نمو <b>${upsideSign}${a.fairValueUpsidePercent}%</b>)\n`;
     text += `الإشارة: ${signalBadge}\n`;
@@ -198,7 +206,7 @@ export function formatWeeklyOpportunities(analyses: StockAnalysisResult[]): stri
     const w = a.weeklyRec!;
     const badge = getSignalEmoji(w.signal);
     const sign = w.score > 0 ? '+' : '';
-    text += `<b>${a.quote.symbol} - ${a.quote.nameAr}</b>\n`;
+    text += `<b>${escapeHtml(a.quote.symbol)} - ${escapeHtml(a.quote.nameAr)}</b>\n`;
     text += `${badge} | النتيجة: <code>${sign}${w.score}/100</code>\n`;
     text += `• 📥 دخول: <code>${w.entryZone.min} - ${w.entryZone.max} ج.م</code>\n`;
     text += `• 🎯 هدف 1: <code>${w.target1}</code> | 🚀 هدف 2: <code>${w.target2}</code>\n`;
@@ -207,7 +215,7 @@ export function formatWeeklyOpportunities(analyses: StockAnalysisResult[]): stri
       text += `• 📊 RSI (1W): <code>${a.indicators.rsiWeekly}</code>\n`;
     }
     if (w.reasons[0]) {
-      text += `• 💡 ${w.reasons[0]}\n`;
+      text += `• 💡 ${escapeHtml(w.reasons[0])}\n`;
     }
     text += `\n`;
   }

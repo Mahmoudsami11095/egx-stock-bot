@@ -27,7 +27,7 @@ import {
   scoreSectorLiquidity,
   scoreVolumeAndLiquidity,
 } from '../services/signals';
-import { formatWeeklyOpportunities } from '../bot/templates';
+import { escapeHtml, formatSignalCard, formatWeeklyOpportunities } from '../bot/templates';
 import { buildCompositeBenchmark, runBacktestOnCandles, runPillarAblation, runWalkForwardBacktest } from '../backtest/egxBacktester';
 import { evaluateShadowTelemetry } from '../backtest/shadowTelemetry';
 import { BenchmarkContext, Candle, SectorContext, StockQuote, TechnicalIndicators } from '../types/stock';
@@ -1452,10 +1452,30 @@ async function runTests(): Promise<void> {
     assert.strictEqual(res.sectorContext?.inflowRank, 3, 'SVCE must receive Building Materials inflowRank');
   });
 
+  // 40. Telegram HTML entity escaping prevents 400 parse errors on < EMA50 / & / >
+  await test('40. formatSignalCard escapes HTML special chars in dynamic reasons while keeping Telegram tags', () => {
+    assert.strictEqual(escapeHtml('< EMA50 & > 20%'), '&lt; EMA50 &amp; &gt; 20%');
+    const detector = new SignalDetectorService();
+    const res = detector.analyzeStockWithIndicators(
+      { symbol: 'SVCE', nameEn: 'SVCE', nameAr: 'جنوب الوادي <أسمنت> & مواد', sector: 'Building Materials' } as any,
+      makeQuote({ symbol: 'SVCE', nameAr: 'جنوب الوادي <أسمنت> & مواد', currentPrice: 8.77, avgVolume: 4_000_000 }),
+      makeIndicators({}),
+      10,
+      'MEDIUM',
+      'NEUTRAL'
+    );
+    res.reasons = ['اتساع 24% < EMA50 & زخم > 10%'];
+    const html = formatSignalCard(res);
+    assert.ok(html.includes('&lt; EMA50 &amp; زخم &gt; 10%'), 'Reason HTML entities must be escaped');
+    assert.ok(html.includes('&lt;أسمنت&gt; &amp; مواد'), 'Stock Arabic name HTML entities must be escaped');
+    assert.ok(!html.includes('24% < EMA50'), 'Must not contain raw < EMA50 in Telegram HTML');
+    assert.ok(html.includes('<b>') && html.includes('<code>'), 'Formatting tags must remain intact');
+  });
+
   if (prevVercel === undefined) delete process.env.VERCEL;
   else process.env.VERCEL = prevVercel;
 
-  console.log(`\n🎉 All ${passed}/39 Signal Engine unit tests passed!`);
+  console.log(`\n🎉 All ${passed}/40 Signal Engine unit tests passed!`);
 }
 
 runTests().catch((err) => {

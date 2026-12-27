@@ -4,6 +4,7 @@ import { IntradayTrade, StockAnalysisResult } from '../types/stock';
 import signalEngineConfig from '../config/signalEngineConfig.json';
 import { logger } from './logger';
 import { TelegramBotService } from '../bot/telegramBot';
+import { escapeHtml } from '../bot/templates';
 import {
   getCairoDateParts,
   isEgxAfterClose,
@@ -129,7 +130,7 @@ export class IntradayTrackerService {
       if (entryDateStr < todayStr || afterClose) {
         const latest = latestPrices.get(trade.symbol.toUpperCase());
         const closePrice = latest?.price ?? trade.entryPrice;
-        const displayName = latest?.nameAr || trade.symbol;
+        const displayName = escapeHtml(latest?.nameAr || trade.symbol);
 
         trade.status = 'CLOSED_EOD';
         trade.closePrice = closePrice;
@@ -177,7 +178,7 @@ export class IntradayTrackerService {
   ): Promise<boolean> {
     const symbol = openTrade.symbol;
     const now = new Date().toISOString();
-    const displayName = nameAr || symbol;
+    const displayName = escapeHtml(nameAr || symbol);
     const beBufferPct = (signalEngineConfig as any).intraday?.breakevenBufferPercent ?? 0.3;
 
     // Staged TP1 partial exit (50% out) + automatic breakeven stop raising toward TP2
@@ -428,7 +429,7 @@ export class IntradayTrackerService {
             const message = `
 🆕 <b>توصية مضاربة لحظية جديدة!</b> 🚀
 
-💎 سهم: <b>${symbol}</b> (${analysis.quote.nameAr || symbol})
+💎 سهم: <b>${escapeHtml(symbol)}</b> (${escapeHtml(analysis.quote.nameAr || symbol)})
 📊 الإشارة: <b>${signalEmoji}</b>
 💵 سعر الدخول المقترح: <code>${entryPrice} ج.م</code>
 
@@ -442,7 +443,7 @@ export class IntradayTrackerService {
 💼 النسبة المقترحة من المحفظة: <b>${analysis.positionSizePercent}%</b>
 
 💡 <b>أسباب التوصية اللحظية:</b>
-${analysis.intradayReasons?.map((r) => `• ${r}`).join('\n') || '• زخم تداول إيجابي'}
+${analysis.intradayReasons?.map((r) => `• ${escapeHtml(r)}`).join('\n') || '• زخم تداول إيجابي'}
 
 ⚠️ <i>تنويه: تحليل آلي لأغراض المتابعة التعليمية وليس توصية استثمارية ملزمة.</i>
 `.trim();
