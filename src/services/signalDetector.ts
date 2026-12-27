@@ -275,6 +275,7 @@ export class SignalDetectorService {
       sectorContext,
       activeVetoes,
       openingRange: benchmarkContext?.openingRanges?.[stock.symbol.toUpperCase()],
+      mainSignalScore: signalScore,
       now: evalTime,
     });
 

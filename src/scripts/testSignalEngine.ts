@@ -731,16 +731,18 @@ async function runTests(): Promise<void> {
 
   // 24. Intraday recommendation adjusts score, signal, and reasons for sector liquidity
   await test('24. Intraday scalping score and signal respond to strong sector liquidity inflow/outflow', () => {
-    // At 11:30 Cairo (90/270 = 0.333 progress), volumeRatio=0.33 => pace-adjusted intradayRvol ≈ 0.99 (normal pace, 0 pts).
-    // Base borderline intraday setup: price (100) > pivot/vwap (99) => +1.0, normal pace => 0, neutral RSI (50) => 0, no MACD => 0.
-    // Without sector liquidity: intradayScore = +1.0 (BUY).
-    // With strong inflow (+0.75): +1.75 (BUY, higher score + Arabic reason).
-    // With heavy outflow (-0.75): +0.25 (downgraded to NEUTRAL!).
-    const baseQuote = makeQuote({ currentPrice: 100, changePercent: 0.1, dayHigh: 101, dayLow: 98, previousClose: 99.9 });
+    // At 11:30 Cairo (90/270 = 0.333 progress), volumeRatio=0.55 => paceRvol = 1.65x (+1.5 on +1.2% day).
+    // price (100) > vwap (99) => +1.0; macd15m < signal15m => -0.5; RSI 50 => 0.
+    // Base intradayScore = +2.0 (BUY).
+    // With strong inflow (+0.75): +2.75 (STRONG_BUY + Arabic reason).
+    // With heavy outflow (-0.75): +1.25 (downgraded to NEUTRAL!).
+    const baseQuote = makeQuote({ currentPrice: 100, changePercent: 1.2, dayHigh: 101, dayLow: 98.5, previousClose: 98.8 });
     const baseInd = makeIndicators({
       rsi: 50,
       macd: undefined,
-      volumeRatio: 0.33,
+      macd15m: -0.1,
+      macdSignal15m: 0.1,
+      volumeRatio: 0.55,
       volumeSpike: false,
       vwap: 99,
       pivotMiddle: 99,
@@ -822,6 +824,7 @@ async function runTests(): Promise<void> {
       marketRegime: 'BULLISH',
       sectorLiquidityScore: 55,
       activeVetoes: [],
+      mainSignalScore: 45,
       now: morning1030,
     });
 
@@ -843,21 +846,23 @@ async function runTests(): Promise<void> {
       marketRegime: 'BULLISH',
       sectorLiquidityScore: 50,
       activeVetoes: [],
+      mainSignalScore: 40,
       now: lateTime,
     });
     assert.strictEqual(lateRes.intradayLateSessionWarning, true);
     assert.strictEqual(lateRes.intradaySignal, 'NEUTRAL');
 
     const bearRes = computeIntradayRecommendation({
-      quote: makeQuote({ currentPrice: 100, previousClose: 99.8, dayHigh: 101, dayLow: 99, changePercent: 0.2 }),
-      indicators: makeIndicators({ rsi: 50, macd: undefined, volumeRatio: 0.33, vwap: 99 }),
+      quote: makeQuote({ currentPrice: 100, previousClose: 99.0, dayHigh: 101, dayLow: 98.5, changePercent: 1.0 }),
+      indicators: makeIndicators({ rsi: 50, macd: undefined, macd15m: -0.1, macdSignal15m: 0.1, volumeRatio: 0.55, vwap: 99 }),
       marketRegime: 'BEARISH',
       sectorLiquidityScore: null,
       activeVetoes: [],
+      mainSignalScore: 40,
       now: midTime,
     });
-    assert.strictEqual(bearRes.intradayScore, 1.0);
-    assert.strictEqual(bearRes.intradaySignal, 'NEUTRAL', 'Score 1.0 must remain NEUTRAL in BEARISH regime (cutoff 1.5)');
+    assert.strictEqual(bearRes.intradayScore, 2.0);
+    assert.strictEqual(bearRes.intradaySignal, 'NEUTRAL', 'Score 2.0 must remain NEUTRAL in BEARISH regime (cutoff 2.5)');
 
     const ceilingRes = computeIntradayRecommendation({
       quote: makeQuote({ currentPrice: 109.0, previousClose: 100, dayHigh: 109.1, dayLow: 100, changePercent: 9.0 }),
@@ -865,6 +870,7 @@ async function runTests(): Promise<void> {
       marketRegime: 'BULLISH',
       sectorLiquidityScore: 60,
       activeVetoes: [],
+      mainSignalScore: 40,
       now: midTime,
     });
     assert.strictEqual(ceilingRes.intradaySignal, 'NEUTRAL', `Expected near-ceiling stock to fail intraday R:R, got ${ceilingRes.intradaySignal} (RR=${ceilingRes.intradayRiskReward})`);
@@ -1007,6 +1013,7 @@ async function runTests(): Promise<void> {
       marketRegime: 'BULLISH',
       sectorLiquidityScore: 55,
       activeVetoes: [],
+      mainSignalScore: 45,
       now: open1005,
     });
     assert.strictEqual(cooled.intradaySignal, 'NEUTRAL');
@@ -1018,6 +1025,7 @@ async function runTests(): Promise<void> {
       marketRegime: 'BULLISH',
       sectorLiquidityScore: null,
       activeVetoes: [],
+      mainSignalScore: 45,
       now: mid1130,
     });
     const withOrb = computeIntradayRecommendation({
@@ -1027,6 +1035,7 @@ async function runTests(): Promise<void> {
       sectorLiquidityScore: null,
       openingRange: { high: 100.2, low: 98.8 },
       activeVetoes: [],
+      mainSignalScore: 45,
       now: mid1130,
     });
     assert.ok(withOrb.intradayScore > baseOrb.intradayScore, `Expected ORB breakout score (${withOrb.intradayScore}) > base (${baseOrb.intradayScore})`);
@@ -1213,10 +1222,137 @@ async function runTests(): Promise<void> {
     assert.ok(Number.isFinite(weeklyRep.totalReturnPercent));
   });
 
+  // 35. Anti-chase, higher-timeframe alignment & minimum volume gates
+  await test('35. Intraday engine blocks chasing (+3% above VWAP / +5% day), bearish HTF, and weak volume', () => {
+    const mid = new Date('2026-12-27T09:30:00Z'); // 11:30 Cairo
+    const chaseRes = computeIntradayRecommendation({
+      quote: makeQuote({ currentPrice: 103.5, previousClose: 98, dayHigh: 103.8, dayLow: 98, changePercent: 5.6 }),
+      indicators: makeIndicators({ rsi15m: 62, macd15m: 0.2, macdSignal15m: 0.1, ema20_15m: 102, ema20_60m: 100, vwap: 100, volumeRatio: 0.7 }),
+      marketRegime: 'BULLISH',
+      sectorLiquidityScore: 60,
+      activeVetoes: [],
+      mainSignalScore: 45,
+      now: mid,
+    });
+    assert.strictEqual(chaseRes.intradaySignal, 'NEUTRAL');
+    assert.ok(chaseRes.intradayReasons.some((r) => r.includes('ممتد')));
+
+    const bearishHtf = computeIntradayRecommendation({
+      quote: makeQuote({ currentPrice: 100, previousClose: 98.5, dayHigh: 100.5, dayLow: 98.5, changePercent: 1.5 }),
+      indicators: makeIndicators({ rsi15m: 62, macd15m: 0.2, macdSignal15m: 0.1, ema20_15m: 99.4, ema20_60m: 99, vwap: 99, volumeRatio: 0.6 }),
+      marketRegime: 'BULLISH',
+      sectorLiquidityScore: 55,
+      activeVetoes: [],
+      mainSignalScore: -10,
+      now: mid,
+    });
+    assert.strictEqual(bearishHtf.intradaySignal, 'NEUTRAL');
+    assert.ok(bearishHtf.intradayReasons.some((r) => r.includes('الاتجاه العام')));
+
+    const weakVol = computeIntradayRecommendation({
+      quote: makeQuote({ currentPrice: 100, previousClose: 99, dayHigh: 100.5, dayLow: 99, changePercent: 1.0 }),
+      indicators: makeIndicators({ rsi15m: 62, macd15m: 0.2, macdSignal15m: 0.1, ema20_15m: 99.4, ema20_60m: 99, vwap: 99, volumeRatio: 0.3 }), // paceRvol = 0.9x < 1.3x
+      marketRegime: 'BULLISH',
+      sectorLiquidityScore: 55,
+      activeVetoes: [],
+      mainSignalScore: 45,
+      now: mid,
+    });
+    assert.strictEqual(weakVol.intradaySignal, 'NEUTRAL');
+    assert.ok(weakVol.intradayReasons.some((r) => r.includes('سيولة شرائية لحظية')));
+  });
+
+  // 36. Penny-stock block, low-ADV block & 1.5%-2.5% stop band
+  await test('36. Intraday engine blocks penny stocks (<2 EGP) and low ADV (<2M EGP) and enforces 1.5%-2.5% stops', () => {
+    const mid = new Date('2026-12-27T09:30:00Z');
+    const penny = computeIntradayRecommendation({
+      quote: makeQuote({ currentPrice: 0.81, previousClose: 0.80, dayHigh: 0.82, dayLow: 0.80, changePercent: 1.25, avgVolume: 10_000_000 }),
+      indicators: makeIndicators({ rsi15m: 62, macd15m: 0.01, macdSignal15m: 0.005, ema20_15m: 0.80, ema20_60m: 0.79, vwap: 0.80, volumeRatio: 0.7 }),
+      marketRegime: 'BULLISH',
+      sectorLiquidityScore: 55,
+      activeVetoes: [],
+      mainSignalScore: 45,
+      now: mid,
+    });
+    assert.strictEqual(penny.intradaySignal, 'NEUTRAL');
+    assert.ok(penny.intradayReasons.some((r) => r.includes('2.00 ج.م')));
+
+    const lowAdv = computeIntradayRecommendation({
+      quote: makeQuote({ currentPrice: 10, previousClose: 9.85, dayHigh: 10.1, dayLow: 9.8, changePercent: 1.5, avgVolume: 50_000 }), // ADV = 500k
+      indicators: makeIndicators({ rsi15m: 62, macd15m: 0.1, macdSignal15m: 0.05, ema20_15m: 9.9, ema20_60m: 9.8, vwap: 9.9, volumeRatio: 0.7 }),
+      marketRegime: 'BULLISH',
+      sectorLiquidityScore: 55,
+      activeVetoes: [],
+      mainSignalScore: 45,
+      now: mid,
+    });
+    assert.strictEqual(lowAdv.intradaySignal, 'NEUTRAL');
+    assert.ok(lowAdv.intradayReasons.some((r) => r.includes('ADV')));
+
+    const clean = computeIntradayRecommendation({
+      quote: makeQuote({ currentPrice: 100, previousClose: 98.5, dayHigh: 100.5, dayLow: 98.5, changePercent: 1.5, avgVolume: 500_000 }),
+      indicators: makeIndicators({ rsi15m: 62, macd15m: 0.2, macdSignal15m: 0.1, ema20_15m: 99.4, ema20_60m: 99, vwap: 99, atr15m: 0.7, volumeRatio: 0.7 }),
+      marketRegime: 'BULLISH',
+      sectorLiquidityScore: 55,
+      activeVetoes: [],
+      mainSignalScore: 45,
+      now: mid,
+    });
+    assert.ok(clean.intradaySignal === 'BUY' || clean.intradaySignal === 'STRONG_BUY');
+    const slPct = ((100 - clean.intradayStopLoss) / 100) * 100;
+    assert.ok(slPct >= 1.49 && slPct <= 2.51, `Expected SL distance in 1.5%-2.5%, got ${slPct.toFixed(2)}%`);
+  });
+
+  // 37. Same-day post-SL re-entry ban
+  await test('37. IntradayTracker bans same-day re-entry after CLOSED_STOP_LOSS_HIT while allowing fresh symbols', async () => {
+    const tmpFile = path.join(os.tmpdir(), `egx_test_slban_${Date.now()}.json`);
+    const slTime = new Date('2026-12-27T08:25:00Z'); // 10:25 Cairo
+    const laterMid = new Date('2026-12-27T10:30:00Z'); // 12:30 Cairo (2+ hours later, past 30m cooldown)
+    fs.writeFileSync(
+      tmpFile,
+      JSON.stringify([
+        {
+          id: 'SL_1',
+          symbol: 'AMER',
+          recommendationType: 'BUY',
+          entryPrice: 10,
+          targetPrice: 10.3,
+          stopLossPrice: 9.8,
+          entryTime: '2026-12-27T08:15:00Z',
+          closeTime: slTime.toISOString(),
+          closePrice: 9.8,
+          pnlPercentage: -2.0,
+          status: 'CLOSED_STOP_LOSS_HIT',
+        },
+      ]),
+      'utf-8'
+    );
+    const tracker = new IntradayTrackerService(tmpFile);
+    const noopBot: any = { broadcastRawMessage: async () => {} };
+    const mk = (sym: string): any => ({
+      quote: makeQuote({ symbol: sym, currentPrice: 10, avgVolume: 1_000_000 }),
+      intradaySignal: 'BUY',
+      intradayEntry: 10,
+      intradayTarget: 10.3,
+      intradayStopLoss: 9.8,
+      intradayTp1: 10.3,
+      intradayTp2: 10.5,
+      intradayTp3: 10.7,
+      intradayReasons: ['test'],
+      activeVetoes: [],
+      positionSizePercent: 5,
+    });
+
+    await tracker.trackAndCheck([mk('AMER'), mk('COMI')], noopBot, laterMid);
+    const openSyms = tracker.getOpenTrades().map((t) => t.symbol);
+    fs.unlinkSync(tmpFile);
+    assert.deepStrictEqual(openSyms, ['COMI'], 'AMER must be banned for the rest of the day after SL hit; COMI allowed');
+  });
+
   if (prevVercel === undefined) delete process.env.VERCEL;
   else process.env.VERCEL = prevVercel;
 
-  console.log(`\n🎉 All ${passed}/34 Signal Engine unit tests passed!`);
+  console.log(`\n🎉 All ${passed}/37 Signal Engine unit tests passed!`);
 }
 
 runTests().catch((err) => {

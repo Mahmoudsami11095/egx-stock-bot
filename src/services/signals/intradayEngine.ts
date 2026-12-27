@@ -17,6 +17,7 @@ export interface IntradayEngineInput {
   sectorContext?: SectorContext;
   activeVetoes: string[];
   openingRange?: { high: number; low: number };
+  mainSignalScore?: number;
   now?: Date;
 }
 
@@ -54,15 +55,26 @@ export function computeIntradayRecommendation(
     sectorContext,
     activeVetoes,
     openingRange,
+    mainSignalScore,
     now = new Date(),
   } = input;
 
   const cfg = (signalEngineConfig as any).intraday || {};
   const secLiqWeight: number = cfg.sectorLiquidityWeight ?? 0.75;
+  const buyCutoffCfg: number = cfg.buyCutoff ?? 2.0;
+  const strongBuyCutoffCfg: number = cfg.strongBuyCutoff ?? 2.5;
+  const riskOffBuyCutoff: number = cfg.riskOffBuyCutoff ?? 2.5;
+  const riskOffStrongBuyCutoff: number = cfg.riskOffStrongBuyCutoff ?? 2.8;
+  const minIntradayRvol: number = cfg.minIntradayRvol ?? 1.3;
+  const minHigherTimeframeScore: number = cfg.minHigherTimeframeScore ?? 10;
+  const maxChaseAboveVwapPct: number = cfg.maxChaseAboveVwapPercent ?? 2.0;
+  const maxDailyChangeChasePct: number = cfg.maxDailyChangeChasePercent ?? 4.0;
+  const minStopPct: number = cfg.minStopPercent ?? 1.5;
+  const maxStopPct: number = cfg.maxStopPercent ?? 2.5;
+  const minPriceEgp: number = cfg.minPriceEgp ?? 2.0;
+  const minAdvEgp: number = cfg.minAdvEgp ?? 2_000_000;
   const minRr: number = cfg.minRr ?? 1.5;
   const minRrTp2: number = cfg.minRrTp2 ?? 2.0;
-  const riskOffBuyCutoff: number = cfg.riskOffBuyCutoff ?? 1.5;
-  const riskOffStrongBuyCutoff: number = cfg.riskOffStrongBuyCutoff ?? 2.5;
 
   const price = quote.currentPrice;
   const dayHigh = quote.dayHigh || price;
@@ -191,8 +203,8 @@ export function computeIntradayRecommendation(
 
   // 8. Clamp & Regime-Aware Classification
   intradayScore = clamp(Number(intradayScore.toFixed(2)), -3, 3);
-  const buyCutoff = marketRegime === 'BEARISH' ? riskOffBuyCutoff : 1.0;
-  const strongBuyCutoff = marketRegime === 'BEARISH' ? riskOffStrongBuyCutoff : 2.0;
+  const buyCutoff = marketRegime === 'BEARISH' ? riskOffBuyCutoff : buyCutoffCfg;
+  const strongBuyCutoff = marketRegime === 'BEARISH' ? riskOffStrongBuyCutoff : strongBuyCutoffCfg;
 
   let intradaySignal: SignalType = 'NEUTRAL';
   if (intradayScore >= strongBuyCutoff) intradaySignal = 'STRONG_BUY';
@@ -200,11 +212,11 @@ export function computeIntradayRecommendation(
   else if (intradayScore <= -2.0) intradaySignal = 'STRONG_SELL';
   else if (intradayScore <= -1.0) intradaySignal = 'SELL';
 
-  if (marketRegime === 'BEARISH' && intradayScore >= 1.0 && intradayScore < buyCutoff) {
+  if (marketRegime === 'BEARISH' && intradayScore >= buyCutoffCfg && intradayScore < buyCutoff) {
     intradayReasons.push('⚠️ تشديد شروط الشراء اللحظي بسبب اتجاه السوق الهابط (Risk-Off).');
   }
 
-  // 9. Session-Realistic Targets & Stop-Loss (ATR|15 + Session Pivots, EGX ±9.5% cap)
+  // 9. Realistic EGX Stop-Loss (1.5%–2.5%) & Targets (ATR|15 + Session Pivots, EGX ±9.5% cap)
   const sessRange = Math.max(0, dayHigh - dayLow);
   const sessR1 = 2 * sessionPivot - dayLow;
   const sessR2 = sessionPivot + sessRange;
@@ -223,32 +235,49 @@ export function computeIntradayRecommendation(
   let tp1 = 0;
   let tp2 = 0;
   let tp3 = 0;
-  let risk = price * 0.005;
+  let risk = price * 0.015;
 
   if (isSellSide) {
-    const rawStop = price < anchor ? anchor : sessR1;
-    sl = round2(clamp(rawStop, price * 1.0075, price * 1.02));
-    risk = Math.max(price * 0.005, sl - price);
-    const step = isFiniteNum(indicators.atr15m) && indicators.atr15m > 0 ? 1.5 * indicators.atr15m : risk;
-    const rawTp1 = Math.min(sessS1 < price ? sessS1 : price - 1.5 * risk, price - step);
+    const minStop = price * (1 + minStopPct / 100);
+    const maxStop = price * (1 + maxStopPct / 100);
+    const atrStop =
+      isFiniteNum(indicators.atr15m) && indicators.atr15m > 0
+        ? price + 2.5 * indicators.atr15m
+        : price * 1.018;
+    const structStop = price < anchor ? anchor : sessR1;
+    const rawStop = structStop >= minStop && structStop <= maxStop ? structStop : atrStop;
+    sl = round2(clamp(rawStop, minStop, maxStop));
+    risk = Math.max(price * 0.01, sl - price);
+    const step = Math.max(
+      risk * 1.5,
+      isFiniteNum(indicators.atr15m) && indicators.atr15m > 0 ? indicators.atr15m * 2.5 : risk * 1.5
+    );
+    const rawTp1 = sessS1 < price - risk * 1.2 ? Math.min(sessS1, price - step) : price - step;
     tp1 = round2(Math.max(egxLowerCap, rawTp1));
-    const rawTp2 = Math.min(sessS2 < tp1 ? sessS2 : tp1 - risk, tp1 - step);
+    const rawTp2 = Math.min(sessS2 < tp1 ? sessS2 : tp1 - risk, tp1 - risk);
     tp2 = round2(Math.max(egxLowerCap, rawTp2));
-    const rawTp3 = Math.min(sessS3 < tp2 ? sessS3 : tp2 - risk, tp2 - step);
+    const rawTp3 = Math.min(sessS3 < tp2 ? sessS3 : tp2 - risk, tp2 - risk);
     tp3 = round2(Math.max(egxLowerCap, rawTp3));
   } else {
-    const rawStop = price > anchor ? anchor : sessS1;
-    sl = round2(clamp(rawStop, price * 0.98, price * 0.9925));
-    risk = Math.max(price * 0.005, price - sl);
-    const step =
+    const minStopPrice = price * (1 - maxStopPct / 100);
+    const maxStopPrice = price * (1 - minStopPct / 100);
+    const atrStop =
       isFiniteNum(indicators.atr15m) && indicators.atr15m > 0
-        ? Math.max(indicators.atr15m * 2.0, risk * 1.2)
-        : risk * 1.5;
-    const rawTp1 = sessR1 > price ? Math.max(sessR1, price + step) : price + step;
+        ? price - 2.5 * indicators.atr15m
+        : price * 0.982;
+    const structStop = price > anchor ? anchor : sessS1;
+    const rawStop = structStop >= minStopPrice && structStop <= maxStopPrice ? structStop : atrStop;
+    sl = round2(clamp(rawStop, minStopPrice, maxStopPrice));
+    risk = Math.max(price * 0.01, price - sl);
+    const step = Math.max(
+      risk * 1.5,
+      isFiniteNum(indicators.atr15m) && indicators.atr15m > 0 ? indicators.atr15m * 2.5 : risk * 1.5
+    );
+    const rawTp1 = sessR1 > price + risk * 1.2 ? Math.max(sessR1, price + step) : price + step;
     tp1 = round2(Math.min(egxUpperCap, rawTp1));
-    const rawTp2 = Math.max(sessR2 > tp1 ? sessR2 : tp1 + step, tp1 + risk);
+    const rawTp2 = Math.max(sessR2 > tp1 ? sessR2 : tp1 + risk, tp1 + risk);
     tp2 = round2(Math.min(egxUpperCap, rawTp2));
-    const rawTp3 = Math.max(sessR3 > tp2 ? sessR3 : tp2 + step, tp2 + risk);
+    const rawTp3 = Math.max(sessR3 > tp2 ? sessR3 : tp2 + risk, tp2 + risk);
     tp3 = round2(Math.min(egxUpperCap, rawTp3));
   }
 
@@ -256,8 +285,11 @@ export function computeIntradayRecommendation(
   const rrTp2 = Number(Math.max(0, Math.abs(tp2 - price) / risk).toFixed(2));
   let intradayLateSessionWarning = false;
 
-  // 10. Intraday Risk Gates on BUY/STRONG_BUY
+  // 10. High-Conviction Intraday Risk Gates on BUY/STRONG_BUY
   if (intradaySignal === 'BUY' || intradaySignal === 'STRONG_BUY') {
+    const adv = (quote.avgVolume || 0) * price;
+    const distAboveVwapPct = anchor > 0 ? ((price - anchor) / anchor) * 100 : 0;
+
     if (
       activeVetoes.includes('EGX_LIMIT_LOCKED') ||
       activeVetoes.includes('LOW_LIQUIDITY_VETO') ||
@@ -265,6 +297,31 @@ export function computeIntradayRecommendation(
     ) {
       intradaySignal = 'NEUTRAL';
       intradayReasons.push('🛑 تم حجب التوصية اللحظية بسبب قيد السيولة أو الإيقاف أو الحد السعري.');
+    } else if (price < minPriceEgp) {
+      intradaySignal = 'NEUTRAL';
+      intradayReasons.push(
+        `🛑 السهم أقل من ${minPriceEgp.toFixed(2)} ج.م (حساسية عالية للـ Tick) — غير مناسب للمضاربة اللحظية.`
+      );
+    } else if (adv > 0 && adv < minAdvEgp) {
+      intradaySignal = 'NEUTRAL';
+      intradayReasons.push(
+        `🛑 سيولة السهم غير كافية للمضاربة السريعة (ADV ${(adv / 1_000_000).toFixed(2)}M < ${(minAdvEgp / 1_000_000).toFixed(1)}M ج.م).`
+      );
+    } else if (intradayRvol < minIntradayRvol || chg <= 0) {
+      intradaySignal = 'NEUTRAL';
+      intradayReasons.push(
+        `🛑 لا يوجد تأكيد سيولة شرائية لحظية كافٍ (الوتيرة ${intradayRvol}x < ${minIntradayRvol}x).`
+      );
+    } else if (isFiniteNum(mainSignalScore) && mainSignalScore < minHigherTimeframeScore) {
+      intradaySignal = 'NEUTRAL';
+      intradayReasons.push(
+        `🛑 الاتجاه العام للسهم غير داعم للمضاربة الشرائية (الدرجة العامة ${mainSignalScore.toFixed(0)} < +${minHigherTimeframeScore}).`
+      );
+    } else if (distAboveVwapPct > maxChaseAboveVwapPct || chg > maxDailyChangeChasePct) {
+      intradaySignal = 'NEUTRAL';
+      intradayReasons.push(
+        `🛑 السعر ممتد لحظياً (+${distAboveVwapPct.toFixed(1)}% أعلى VWAP / +${chg.toFixed(1)}% اليوم) — لا تطارد الصعود.`
+      );
     } else if (intradayRiskReward < minRr && rrTp2 < minRrTp2) {
       intradaySignal = 'NEUTRAL';
       intradayReasons.push(
@@ -284,7 +341,8 @@ export function computeIntradayRecommendation(
     }
   }
 
-  const intradayTarget = intradaySignal === 'STRONG_BUY' ? tp2 : tp1;
+  // Primary target is TP1 (tracker takes 50% at TP1, raises SL to breakeven, and trails to TP2)
+  const intradayTarget = tp1;
 
   if (intradayReasons.length === 0) {
     intradayReasons.push('حركة عرضية وضعف في الزخم اللحظي');

@@ -269,6 +269,9 @@ export class IntradayTrackerService {
     const maxConcurrent: number = intradayCfg.maxConcurrentOpenTrades ?? 4;
     const maxPerSector: number = intradayCfg.maxOpenTradesPerSector ?? 2;
     const dailyMaxLoss: number = intradayCfg.dailyMaxLossPercent ?? -2.5;
+    const minPriceEgp: number = intradayCfg.minPriceEgp ?? 2.0;
+    const minAdvEgp: number = intradayCfg.minAdvEgp ?? 2_000_000;
+    const banSameDayAfterStop: boolean = intradayCfg.banSameDayReentryAfterStop ?? true;
 
     // 1. Auto-close stale prior-day or EOD open trades first
     const priceMap = new Map<string, { price: number; nameAr?: string }>();
@@ -341,7 +344,27 @@ export class IntradayTrackerService {
         }
 
         if ((signal === 'BUY' || signal === 'STRONG_BUY') && targetPrice && stopLossPrice && targetPrice > entryPrice && stopLossPrice < entryPrice) {
-          // 30-minute cooldown to avoid immediate reopening of recently closed trades
+          // Defense-in-depth penny-stock & minimum ADV filter
+          const adv = (analysis.quote.avgVolume || 0) * currentPrice;
+          if (currentPrice < minPriceEgp || (adv > 0 && adv < minAdvEgp)) {
+            continue;
+          }
+
+          // Ban same-day re-entry after a stop-loss hit to prevent revenge trading
+          if (banSameDayAfterStop) {
+            const stoppedToday = this.trades.some(
+              (t) =>
+                t.symbol.toUpperCase() === symbol.toUpperCase() &&
+                t.status === 'CLOSED_STOP_LOSS_HIT' &&
+                t.closeTime &&
+                getCairoDateParts(new Date(t.closeTime)).dateStr === todayStr
+            );
+            if (stoppedToday) {
+              continue;
+            }
+          }
+
+          // 30-minute cooldown to avoid immediate reopening of recently closed profitable/EOD trades
           const recentClosedTrades = this.trades.filter(
             (t) =>
               t.symbol.toUpperCase() === symbol.toUpperCase() &&

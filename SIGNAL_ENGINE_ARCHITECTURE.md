@@ -178,7 +178,12 @@ e:\Stocks\
   - `fundamentalValuation`: `Avg ΔRet -0.82% | Avg ΔWin -0.9% | Avg ΔPF -0.03`
   - `sectorRelativeStrength`: `Avg ΔRet -0.53% | Avg ΔWin -1.6% | Avg ΔPF -0.21`
   - `volumeLiquidity`: `Avg ΔRet +1.03% | Avg ΔWin -0.2% | Avg ΔPF -0.13`
-- **Decision (Anti-Overfitting Rule):** `src/config/signalEngineConfig.json` was **kept at `A_Baseline`**. Although stricter thresholds (`F_MeanRev_Bal`) turned In-Sample positive (`PF 1.03`, `Exp +0.08%`, cutting MaxDD nearly in half to `8.8%`), the weak OOS Risk-Off window produced only `2–5` trades (below the `>= 10` OOS validation minimum). Re-run `npm.cmd run calibrate` on 2Y–3Y history once more OOS market regimes accumulate.
+- **Decision (Anti-Overfitting Rule):** Initially kept at `A_Baseline` on the 1Y sample (too few OOS trades). Subsequently re-calibrated on **2Y history across 20 liquid EGX stocks (`481` bars, `471` historical sector days, `0.50%` round-trip costs)**:
+  - `A_Baseline`: IS `T=403 | Win=51.4% | PF=0.95 | Exp=-0.11% | DD=20.8%` | OOS `T=132 | Win=44.7% | PF=0.62 | Exp=-1.01% | DD=13.7%`
+  - `C_Selective` *(adopted 2026-12-27)*: IS `T=280 | Win=49.6% | PF=0.99 | Exp=-0.02% | DD=16.9%` | OOS `T=93 | Win=45.2% | PF=0.70 | Exp=-0.77% | DD=9.2%` (**beat `A_Baseline` on both IS & OOS**)
+  - `Weekly Swing Mode (1-4 Weeks)`: IS `T=202 | Win=47.5% | PF=1.29 | Exp=+1.08% | DD=21.8%` | OOS `T=85 | Win=44.7% | PF=0.89 | Exp=-0.47% | DD=16.4%`
+  - **2Y 7-Pillar Ablation (`Δ` when weight = 0):** `trendStructure (+5.15% / +0.08 PF)`, `volumeLiquidity (+3.38% / +0.04 PF)`, `sectorLiquidity (+1.89% / +0.03 PF)`, `fundamentalValuation (+0.64%)`, `sectorRelativeStrength (+0.33%)`, `momentumTiming (+0.31%)`, `macroContext (-0.78%)`.
+  - **Intraday Accuracy Overhaul (2026-12-27):** Following live session audit (`22.9%` WR / `0.52` PF across 83 trades), raised intraday `buyCutoff: 2.0`, `strongBuyCutoff: 2.5`, `riskOffBuyCutoff: 2.5`; added `minIntradayRvol: 1.3`, `minHigherTimeframeScore: 10`, anti-chase (`<= 2.0%` above VWAP, `<= 4.0%` daily change), penny/liquidity floor (`>= 2.00 EGP`, `ADV >= 2M EGP`), widened stop band (`1.5%–2.5%`), and banned same-day re-entry after `CLOSED_STOP_LOSS_HIT`.
 - **Automated Unit Tests (`src/scripts/testSignalEngine.ts`):**
   1. Full 6-pillar bullish setup (`BUY`/`STRONG_BUY`, `HIGH` confidence, `R:R >= 2`, `TP1 < TP2 < TP3`).
   2. High-volume sell-off yields negative Volume/Liquidity score.

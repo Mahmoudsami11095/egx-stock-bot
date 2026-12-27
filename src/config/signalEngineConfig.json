@@ -10,18 +10,29 @@
   },
   "intraday": {
     "sectorLiquidityWeight": 0.75,
+    "buyCutoff": 2.0,
+    "strongBuyCutoff": 2.5,
+    "riskOffBuyCutoff": 2.5,
+    "riskOffStrongBuyCutoff": 2.8,
+    "minIntradayRvol": 1.3,
+    "minHigherTimeframeScore": 10,
+    "maxChaseAboveVwapPercent": 2.0,
+    "maxDailyChangeChasePercent": 4.0,
+    "minStopPercent": 1.5,
+    "maxStopPercent": 2.5,
+    "minPriceEgp": 2.0,
+    "minAdvEgp": 2000000,
     "minRr": 1.5,
     "minRrTp2": 2.0,
-    "lateEntryCutoffHour": 13,
-    "lateEntryCutoffMinute": 45,
-    "riskOffBuyCutoff": 1.5,
-    "riskOffStrongBuyCutoff": 2.5,
     "openingCooldownMinutes": 15,
     "orbWindowMinutes": 30,
+    "lateEntryCutoffHour": 13,
+    "lateEntryCutoffMinute": 45,
     "maxConcurrentOpenTrades": 4,
     "maxOpenTradesPerSector": 2,
     "dailyMaxLossPercent": -2.5,
-    "breakevenBufferPercent": 0.3
+    "breakevenBufferPercent": 0.3,
+    "banSameDayReentryAfterStop": true
   },
   "weekly": {
     "weights": {
@@ -45,13 +56,13 @@
     "minRrTp2": 2.2
   },
   "thresholds": {
-    "strongBuy": 60,
-    "buy": 25,
+    "strongBuy": 65,
+    "buy": 35,
     "trim": -15,
     "sell": -35,
     "strongSell": -60,
-    "riskOffBuy": 40,
-    "riskOffStrongBuy": 75
+    "riskOffBuy": 50,
+    "riskOffStrongBuy": 80
   },
   "vetoes": {
     "hardMinAdvEgp": 250000,
