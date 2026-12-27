@@ -123,6 +123,11 @@ import { StockAnalysisResult, SignalType } from '../../core/models/stock.model';
                   class="px-3.5 py-2 rounded-xl text-xs transition-all border border-darkBorder">
             🔴 مضاربة بيع ({{ intradaySellCount() }})
           </button>
+          <button (click)="activeFilter.set('WEEKLY_BUY')"
+                  [class]="activeFilter() === 'WEEKLY_BUY' ? 'bg-cyan-500 text-black font-bold' : 'bg-darkCard text-gray-300 hover:bg-darkBorder'"
+                  class="px-3.5 py-2 rounded-xl text-xs transition-all border border-darkBorder">
+            📅 شراء أسبوعي ({{ weeklyBuyCount() }})
+          </button>
         </div>
       </div>
 
@@ -143,6 +148,7 @@ import { StockAnalysisResult, SignalType } from '../../core/models/stock.model';
               <th pSortableColumn="fairValue">القيمة العادلة <p-sortIcon field="fairValue"></p-sortIcon></th>
               <th pSortableColumn="fairValueUpsidePercent">فارق النمو <p-sortIcon field="fairValueUpsidePercent"></p-sortIcon></th>
               <th pSortableColumn="signalType">التوصية <p-sortIcon field="signalType"></p-sortIcon></th>
+              <th pSortableColumn="weeklyRec.score">الأسبوعي (1-4W) <p-sortIcon field="weeklyRec.score"></p-sortIcon></th>
               <th pSortableColumn="intradaySignal">مضاربة الجلسة <p-sortIcon field="intradaySignal"></p-sortIcon></th>
               <th pSortableColumn="indicators.rsi">RSI(14) <p-sortIcon field="indicators.rsi"></p-sortIcon></th>
               <th pSortableColumn="quote.dividendYield">التوزيعات (Dividend) <p-sortIcon field="quote.dividendYield"></p-sortIcon></th>
@@ -214,6 +220,19 @@ import { StockAnalysisResult, SignalType } from '../../core/models/stock.model';
                 </div>
               </td>
 
+              <!-- Weekly (1-4W) Signal Badge -->
+              <td>
+                <div *ngIf="stock.weeklyRec" class="flex flex-col items-start gap-0.5">
+                  <span [class]="getSignalBadgeClass(stock.weeklyRec.signal)" class="px-2 py-0.5 rounded-full text-[11px] font-bold shadow-sm">
+                    {{ getSignalLabel(stock.weeklyRec.signal) }}
+                  </span>
+                  <span class="text-[10px] text-gray-400 font-semibold pr-1">
+                    {{ stock.weeklyRec.score > 0 ? '+' : '' }}{{ stock.weeklyRec.score }}/100
+                  </span>
+                </div>
+                <span *ngIf="!stock.weeklyRec" class="text-xs text-gray-500">—</span>
+              </td>
+
               <!-- Intraday Signal Badge -->
               <td>
                 <span *ngIf="stock.intradaySignal" [class]="getIntradayBadgeClass(stock.intradaySignal)" class="px-2.5 py-1 rounded-full text-xs font-bold shadow-sm">
@@ -254,7 +273,7 @@ import { StockAnalysisResult, SignalType } from '../../core/models/stock.model';
 
           <ng-template pTemplate="emptymessage">
             <tr>
-              <td colspan="10" class="text-center py-8 text-gray-400 text-sm">
+              <td colspan="11" class="text-center py-8 text-gray-400 text-sm">
                 لم يتم العثور على أسهم تطابق نتائج البحث.
               </td>
             </tr>
@@ -271,7 +290,7 @@ export class StockScreenerComponent {
   public apiService = inject(StockApiService);
 
   public searchQuery = signal('');
-  public activeFilter = signal<'ALL' | 'HALAL' | 'BUY' | 'UNDERVALUED' | 'INTRADAY_BUY' | 'INTRADAY_SELL'>('ALL');
+  public activeFilter = signal<'ALL' | 'HALAL' | 'BUY' | 'UNDERVALUED' | 'INTRADAY_BUY' | 'INTRADAY_SELL' | 'WEEKLY_BUY'>('ALL');
   public modalVisible = false;
   public selectedStock: StockAnalysisResult | null = null;
   public updateStatusMsg = signal<string | null>(null);
@@ -303,6 +322,10 @@ export class StockScreenerComponent {
     this.apiService.stocks().filter(s => s.intradaySignal === 'SELL' || s.intradaySignal === 'STRONG_SELL').length
   );
 
+  public weeklyBuyCount = computed(() =>
+    this.apiService.stocks().filter(s => s.weeklyRec && (s.weeklyRec.signal === 'BUY' || s.weeklyRec.signal === 'STRONG_BUY')).length
+  );
+
   public filteredStocks = computed(() => {
     let list = this.apiService.stocks();
     const query = this.searchQuery().trim().toLowerCase();
@@ -326,6 +349,8 @@ export class StockScreenerComponent {
       list = list.filter(s => s.intradaySignal === 'BUY' || s.intradaySignal === 'STRONG_BUY');
     } else if (filter === 'INTRADAY_SELL') {
       list = list.filter(s => s.intradaySignal === 'SELL' || s.intradaySignal === 'STRONG_SELL');
+    } else if (filter === 'WEEKLY_BUY') {
+      list = list.filter(s => s.weeklyRec && (s.weeklyRec.signal === 'BUY' || s.weeklyRec.signal === 'STRONG_BUY'));
     }
 
     return list;

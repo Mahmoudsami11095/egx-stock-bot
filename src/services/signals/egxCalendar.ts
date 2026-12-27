@@ -113,3 +113,25 @@ export function isEgxLateSessionCutoff(date: Date = new Date()): boolean {
   const cutoffMin = (signalEngineConfig as any).intraday?.lateEntryCutoffMinute ?? 45;
   return minutesOfDay >= cutoffHour * 60 + cutoffMin;
 }
+
+export function isEgxOpeningCooldown(date: Date = new Date()): boolean {
+  if (!isEgxMarketOpen(date)) return false;
+  const parts = getCairoDateParts(date);
+  const minutesOfDay = parts.hour * 60 + parts.minute;
+  const openMin =
+    signalEngineConfig.egxSession.openHour * 60 + signalEngineConfig.egxSession.openMinute;
+  const cooldownMin = (signalEngineConfig as any).intraday?.openingCooldownMinutes ?? 15;
+  const elapsed = minutesOfDay - openMin;
+  return elapsed >= 0 && elapsed < cooldownMin;
+}
+
+export function isEgxOrbWindow(date: Date = new Date()): boolean {
+  if (!isEgxMarketOpen(date)) return false;
+  const parts = getCairoDateParts(date);
+  const minutesOfDay = parts.hour * 60 + parts.minute;
+  const openMin =
+    signalEngineConfig.egxSession.openHour * 60 + signalEngineConfig.egxSession.openMinute;
+  const orbMin = (signalEngineConfig as any).intraday?.orbWindowMinutes ?? 30;
+  const elapsed = minutesOfDay - openMin;
+  return elapsed >= 0 && elapsed < orbMin;
+}

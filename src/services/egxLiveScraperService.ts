@@ -3,6 +3,7 @@ import https from 'https';
 import { StockMeta } from '../constants/stocks';
 import { StockQuote, TechnicalIndicators, WsPriceUpdate } from '../types/stock';
 import { logger } from './logger';
+import { getCairoDateParts, isEgxMarketOpen, isEgxOrbWindow } from './signals/egxCalendar';
 
 export interface EgxLiveScraperQuote {
   symbol: string;
@@ -26,6 +27,8 @@ export class EgxLiveScraperService extends EventEmitter {
   private pollingTimer: NodeJS.Timeout | null = null;
   private isRunning: boolean = false;
   private pollingIntervalMs: number = 10000; // 10 seconds intraday high frequency (reduced from 4s to avoid TradingView rate limiting)
+  private lastOffHoursPollMs: number = 0;
+  private openingRanges: Map<string, { dateStr: string; high: number; low: number }> = new Map();
 
   private userAgents: string[] = [
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
@@ -73,11 +76,39 @@ export class EgxLiveScraperService extends EventEmitter {
     return Array.from(this.cache.values());
   }
 
+  public getOpeningRange(symbol: string): { high: number; low: number } | undefined {
+    const entry = this.openingRanges.get(symbol.toUpperCase());
+    if (!entry) return undefined;
+    if (entry.dateStr !== getCairoDateParts().dateStr) return undefined;
+    return { high: entry.high, low: entry.low };
+  }
+
+  public getOpeningRangesMap(): Record<string, { high: number; low: number }> {
+    const todayStr = getCairoDateParts().dateStr;
+    const out: Record<string, { high: number; low: number }> = {};
+    for (const [sym, entry] of this.openingRanges.entries()) {
+      if (entry.dateStr === todayStr) {
+        out[sym] = { high: entry.high, low: entry.low };
+      }
+    }
+    return out;
+  }
+
   /**
    * High-frequency live scanner request with dynamic cache-busting headers.
+   * Throttled to 15 minutes outside EGX market hours (still seeds initial cache on startup).
    */
   private pollLivePrices(stocks: StockMeta[]): void {
     if (!stocks || stocks.length === 0) return;
+
+    const nowDate = new Date();
+    const marketOpen = isEgxMarketOpen(nowDate);
+    if (!marketOpen && this.cache.size > 0 && Date.now() - this.lastOffHoursPollMs < 15 * 60 * 1000) {
+      return;
+    }
+    if (!marketOpen) {
+      this.lastOffHoursPollMs = Date.now();
+    }
 
     const tvTickers = stocks.map(s => `EGX:${s.symbol.toUpperCase()}`);
     const timestampSeed = Date.now();
@@ -133,6 +164,17 @@ export class EgxLiveScraperService extends EventEmitter {
               low: Number((dayLow || currentPrice).toFixed(2)),
               timestamp: Date.now()
             };
+
+            if (isEgxOrbWindow(nowDate)) {
+              const todayStr = getCairoDateParts(nowDate).dateStr;
+              const prevOrb = this.openingRanges.get(sym);
+              if (!prevOrb || prevOrb.dateStr !== todayStr) {
+                this.openingRanges.set(sym, { dateStr: todayStr, high: update.high, low: update.low });
+              } else {
+                prevOrb.high = Math.max(prevOrb.high, update.high);
+                prevOrb.low = Math.min(prevOrb.low, update.low);
+              }
+            }
 
             const prev = this.cache.get(sym);
             // Detect price or tick change

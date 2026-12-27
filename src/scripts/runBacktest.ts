@@ -17,17 +17,22 @@ function fmtReport(label: string, r: ReturnType<typeof runWalkForwardBacktest>['
 }
 
 async function main(): Promise<void> {
-  const args = process.argv.slice(2).map((s) => s.toUpperCase());
+  const rawArgs = process.argv.slice(2);
+  const rangeArg = rawArgs.find((a) => a.startsWith('--range='));
+  const range = rangeArg ? rangeArg.split('=')[1] : '2y';
+  const modeArg = rawArgs.find((a) => a.startsWith('--mode='));
+  const mode: 'MAIN' | 'WEEKLY' = modeArg && modeArg.split('=')[1].toLowerCase() === 'weekly' ? 'WEEKLY' : 'MAIN';
+  const args = rawArgs.filter((a) => !a.startsWith('--')).map((s) => s.toUpperCase());
   const symbols = args.length > 0 ? args : ['COMI', 'ABUK', 'AMOC'];
 
-  console.log(`\n📊 EGX Walk-Forward Backtest & Pillar Ablation (0.50% round-trip EGX costs)`);
+  console.log(`\n📊 EGX Walk-Forward Backtest & Pillar Ablation (mode=${mode}, range=${range}, 0.50% round-trip EGX costs)`);
   console.log(`Symbols: ${symbols.join(', ')}\n`);
 
   const latestPrices = new Map<string, number>();
   const candlesBySym = new Map<string, Candle[]>();
 
   for (const sym of symbols) {
-    const candles = await fetchYahooHistoricalCandles(sym, '1y');
+    const candles = await fetchYahooHistoricalCandles(sym, range);
     if (candles.length < 80) {
       console.log(`⚠️ ${sym}: insufficient historical bars (${candles.length} < 80). Skipping.\n`);
       continue;
@@ -37,9 +42,9 @@ async function main(): Promise<void> {
   }
 
   const hasComposite = candlesBySym.size >= 2;
-  const { benchmarkCandles, breadthByDate } = hasComposite
+  const { benchmarkCandles, breadthByDate, sectorContextsByDate } = hasComposite
     ? buildCompositeBenchmark(candlesBySym)
-    : { benchmarkCandles: undefined, breadthByDate: undefined };
+    : { benchmarkCandles: undefined, breadthByDate: undefined, sectorContextsByDate: undefined };
 
   if (hasComposite && benchmarkCandles) {
     console.log(`Composite EGX Benchmark: ${benchmarkCandles.length} aligned bars across ${candlesBySym.size} stocks\n`);
@@ -55,12 +60,12 @@ async function main(): Promise<void> {
         sector: sym === 'COMI' ? 'Banking' : 'General',
       };
 
-    const opts = { warmupBars: 60, maxHoldingBars: 20, benchmarkCandles, breadthByDate };
+    const opts = { warmupBars: 60, maxHoldingBars: 20, mode, benchmarkCandles, breadthByDate, sectorContextsByDate };
     const wf = runWalkForwardBacktest(meta, candles, opts);
     console.log(`═══ ${sym} (${candles.length} daily bars: ${candles[0].date.toISOString().slice(0, 10)} → ${candles[candles.length - 1].date.toISOString().slice(0, 10)}) ═══`);
     console.log(fmtReport('In-Sample', wf.inSample));
     console.log(fmtReport('Out-of-Sample', wf.outOfSample));
-    console.log(fmtReport('Full 1Y', wf.full));
+    console.log(fmtReport(`Full ${range.toUpperCase()}`, wf.full));
 
     const abl = runPillarAblation(meta, candles, opts);
     console.log('  Pillar Ablation (Δ when pillar weight set to 0):');

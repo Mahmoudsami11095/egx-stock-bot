@@ -1,10 +1,7 @@
 import { Client } from 'ssh2';
+import { getAzureSshConfig } from './sshConfig';
 
 const conn = new Client();
-
-conn.on('keyboard-interactive', (name, instructions, instructionsLang, prompts, finish) => {
-  finish(['azureuserSami@11095']);
-});
 
 conn.on('ready', () => {
   conn.exec('free -h && echo "--- PM2 STATUS ---" && pm2 list', (err, stream) => {
@@ -20,11 +17,4 @@ conn.on('ready', () => {
       process.stdout.write(data.toString());
     });
   });
-}).connect({
-  host: '20.91.240.54',
-  port: 2222,
-  username: 'azureuser',
-  password: 'azureuserSami@11095',
-  tryKeyboard: true,
-  readyTimeout: 30000
-});
+}).connect(getAzureSshConfig());

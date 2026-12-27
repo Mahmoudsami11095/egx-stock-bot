@@ -1,14 +1,11 @@
 import { Client } from 'ssh2';
 import fs from 'fs';
 import path from 'path';
+import { getAzureSshConfig } from './sshConfig';
 
 const conn = new Client();
 
 console.log('📡 Connecting via SSH to Azure VM to download data/egx-live.json...');
-
-conn.on('keyboard-interactive', (name, instructions, instructionsLang, prompts, finish) => {
-  finish(['azureuserSami@11095']);
-});
 
 conn.on('ready', () => {
   console.log('✅ SSH Connection established!');
@@ -49,11 +46,4 @@ conn.on('ready', () => {
       process.stderr.write(data.toString());
     });
   });
-}).connect({
-  host: '20.91.240.54',
-  port: 2222,
-  username: 'azureuser',
-  password: 'azureuserSami@11095',
-  tryKeyboard: true,
-  readyTimeout: 30000
-});
+}).connect(getAzureSshConfig());

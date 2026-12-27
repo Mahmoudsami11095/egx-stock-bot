@@ -1,9 +1,17 @@
 import fs from 'fs';
 import path from 'path';
 import { IntradayTrade, StockAnalysisResult } from '../types/stock';
+import signalEngineConfig from '../config/signalEngineConfig.json';
 import { logger } from './logger';
 import { TelegramBotService } from '../bot/telegramBot';
-import { getCairoDateParts, isEgxAfterClose, isEgxLateSessionCutoff, isEgxMarketOpen } from './signals/egxCalendar';
+import {
+  getCairoDateParts,
+  isEgxAfterClose,
+  isEgxLateSessionCutoff,
+  isEgxMarketOpen,
+  isEgxOpeningCooldown,
+} from './signals/egxCalendar';
+import { resolveCanonicalSector } from './signals/sectorRotationService';
 
 export class IntradayTrackerService {
   private filePath: string;
@@ -119,7 +127,7 @@ export class IntradayTrackerService {
         trade.status = 'CLOSED_EOD';
         trade.closePrice = closePrice;
         trade.closeTime = now.toISOString();
-        trade.pnlPercentage = Number((((closePrice - trade.entryPrice) / trade.entryPrice) * 100).toFixed(2));
+        trade.pnlPercentage = this.computeBlendedPnl(trade, closePrice);
         closedCount++;
 
         logger.info(`🏁 [Intraday EOD] Closed ${trade.symbol} @ ${closePrice} (${trade.pnlPercentage}%)`);
@@ -143,6 +151,15 @@ export class IntradayTrackerService {
     return closedCount;
   }
 
+  private computeBlendedPnl(trade: IntradayTrade, exitPrice: number): number {
+    if (trade.tp1Hit && trade.tp1HitPrice) {
+      const leg1 = ((trade.tp1HitPrice - trade.entryPrice) / trade.entryPrice) * 100;
+      const leg2 = ((exitPrice - trade.entryPrice) / trade.entryPrice) * 100;
+      return Number((0.5 * leg1 + 0.5 * leg2).toFixed(2));
+    }
+    return Number((((exitPrice - trade.entryPrice) / trade.entryPrice) * 100).toFixed(2));
+  }
+
   private async evaluateAndCloseTrade(
     openTrade: IntradayTrade,
     currentPrice: number,
@@ -153,6 +170,45 @@ export class IntradayTrackerService {
   ): Promise<boolean> {
     const symbol = openTrade.symbol;
     const now = new Date().toISOString();
+    const displayName = nameAr || symbol;
+    const beBufferPct = (signalEngineConfig as any).intraday?.breakevenBufferPercent ?? 0.3;
+
+    // Staged TP1 partial exit (50% out) + automatic breakeven stop raising toward TP2
+    if (
+      !openTrade.tp1Hit &&
+      openTrade.tp1 &&
+      openTrade.tp2 &&
+      openTrade.tp2 > openTrade.tp1 &&
+      currentPrice >= openTrade.tp1 &&
+      currentPrice < openTrade.tp2
+    ) {
+      openTrade.tp1Hit = true;
+      openTrade.tp1HitTime = now;
+      openTrade.tp1HitPrice = currentPrice;
+      openTrade.initialStopLossPrice = openTrade.initialStopLossPrice ?? openTrade.stopLossPrice;
+      const beStop = Number((openTrade.entryPrice * (1 + beBufferPct / 100)).toFixed(2));
+      openTrade.stopLossPrice = Math.min(
+        Number((currentPrice * 0.998).toFixed(2)),
+        Math.max(openTrade.stopLossPrice, beStop)
+      );
+      openTrade.targetPrice = openTrade.tp2;
+      const tp1GainPct = (((currentPrice - openTrade.entryPrice) / openTrade.entryPrice) * 100).toFixed(2);
+      logger.info(
+        `✅ [Intraday TP1] ${symbol} hit TP1 @ ${currentPrice} (+${tp1GainPct}%) — Stop raised to breakeven ${openTrade.stopLossPrice}, next target TP2 ${openTrade.tp2}`
+      );
+
+      const message = `
+✅ <b>تحقيق الهدف الأول (TP1) — جني 50% ورفع الوقف لنقطة التعادل!</b> 🟢
+
+💎 سهم: <b>${symbol}</b> (${displayName})
+💵 سعر الدخول: <code>${openTrade.entryPrice} ج.م</code>
+🎯 سعر TP1 المحقق: <code>${currentPrice} ج.م</code> (<b>+${tp1GainPct}%</b>)
+🛡️ وقف الخسارة الجديد (التعادل): <code>${openTrade.stopLossPrice} ج.م</code>
+🚀 الهدف القادم (TP2): <code>${openTrade.tp2} ج.م</code>
+`.trim();
+      await telegramBot.broadcastRawMessage(message);
+      return true;
+    }
 
     // Fix lookback-closure bug: evaluate ONLY live currentPrice so pre-entry
     // session highs/lows never prematurely close a newly opened afternoon trade.
@@ -163,8 +219,7 @@ export class IntradayTrackerService {
 
     openTrade.closePrice = currentPrice;
     openTrade.closeTime = now;
-    openTrade.pnlPercentage = Number((((currentPrice - openTrade.entryPrice) / openTrade.entryPrice) * 100).toFixed(2));
-    const displayName = nameAr || symbol;
+    openTrade.pnlPercentage = this.computeBlendedPnl(openTrade, currentPrice);
 
     if (targetHit) {
       openTrade.status = 'CLOSED_TARGET_HIT';
@@ -205,11 +260,15 @@ export class IntradayTrackerService {
 
   public async trackAndCheck(
     analyses: StockAnalysisResult[],
-    telegramBot: TelegramBotService
+    telegramBot: TelegramBotService,
+    nowDate: Date = new Date()
   ): Promise<void> {
-    const nowDate = new Date();
     const now = nowDate.toISOString();
     let updated = false;
+    const intradayCfg = (signalEngineConfig as any).intraday || {};
+    const maxConcurrent: number = intradayCfg.maxConcurrentOpenTrades ?? 4;
+    const maxPerSector: number = intradayCfg.maxOpenTradesPerSector ?? 2;
+    const dailyMaxLoss: number = intradayCfg.dailyMaxLossPercent ?? -2.5;
 
     // 1. Auto-close stale prior-day or EOD open trades first
     const priceMap = new Map<string, { price: number; nameAr?: string }>();
@@ -227,9 +286,20 @@ export class IntradayTrackerService {
       await this.closeEndOfDayTrades(priceMap, telegramBot, nowDate);
     }
 
+    const todayRealizedPnl = this.getClosedTrades()
+      .filter((t) => t.closeTime && getCairoDateParts(new Date(t.closeTime)).dateStr === todayStr)
+      .reduce((sum, t) => sum + (t.pnlPercentage || 0), 0);
+    const dailyLossTripped = todayRealizedPnl <= dailyMaxLoss;
+    if (dailyLossTripped) {
+      logger.warn(`🛑 [Intraday] Daily max loss limit hit (${todayRealizedPnl.toFixed(2)}% <= ${dailyMaxLoss}%) — pausing new opens.`);
+    }
+
     const canOpenNew =
-      (isEgxMarketOpen(nowDate) && !isEgxLateSessionCutoff(nowDate)) ||
-      process.env.ALLOW_OFF_HOURS_INTRADAY === 'true';
+      !dailyLossTripped &&
+      ((isEgxMarketOpen(nowDate) &&
+        !isEgxOpeningCooldown(nowDate) &&
+        !isEgxLateSessionCutoff(nowDate)) ||
+        process.env.ALLOW_OFF_HOURS_INTRADAY === 'true');
 
     for (const analysis of analyses) {
       const symbol = analysis.quote.symbol;
@@ -280,6 +350,19 @@ export class IntradayTrackerService {
           );
 
           if (recentClosedTrades.length === 0) {
+            // Enforce portfolio concurrency & sector exposure caps
+            const openTradesNow = this.getOpenTrades();
+            if (openTradesNow.length >= maxConcurrent) {
+              continue;
+            }
+            const sectorKey = analysis.sectorContext?.sectorKey || resolveCanonicalSector(symbol);
+            const openInSector = openTradesNow.filter(
+              (t) => (t.sectorKey || resolveCanonicalSector(t.symbol)) === sectorKey
+            ).length;
+            if (openInSector >= maxPerSector) {
+              continue;
+            }
+
             const newTrade: IntradayTrade = {
               id: `${symbol}_${Date.now()}`,
               symbol,
@@ -287,6 +370,8 @@ export class IntradayTrackerService {
               entryPrice,
               targetPrice,
               stopLossPrice,
+              initialStopLossPrice: stopLossPrice,
+              sectorKey,
               tp1,
               tp2,
               tp3,

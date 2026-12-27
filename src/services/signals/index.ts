@@ -8,3 +8,4 @@ export * from './catalystService';
 export * from './investorFlowService';
 export * from './intradayEngine';
 export * from './weeklyEngine';
+export * from './marketDataHarvester';

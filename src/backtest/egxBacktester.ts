@@ -4,11 +4,14 @@ import {
   Candle,
   MarketRegime,
   PillarBreakdown,
+  SectorContext,
+  SectorRotationPhase,
   StockQuote,
   TechnicalIndicators,
 } from '../types/stock';
 import { StockMeta } from '../constants/stocks';
 import { SignalDetectorService } from '../services/signalDetector';
+import { resolveCanonicalSector } from '../services/signals/sectorRotationService';
 
 export interface EgxCostModel {
   brokeragePerSidePct: number;
@@ -28,6 +31,8 @@ export interface BacktestOptions {
   costModel?: EgxCostModel;
   benchmarkCandles?: Candle[];
   breadthByDate?: Map<string, number>;
+  sectorContextsByDate?: Map<string, Record<string, SectorContext>>;
+  mode?: 'MAIN' | 'WEEKLY';
   weightOverrides?: Partial<Record<keyof PillarBreakdown, number>>;
   thresholdOverrides?: BenchmarkContext['thresholdOverrides'];
   startIndex?: number;
@@ -37,44 +42,80 @@ export interface BacktestOptions {
 export interface CompositeBenchmarkResult {
   benchmarkCandles: Candle[];
   breadthByDate: Map<string, number>;
+  sectorContextsByDate: Map<string, Record<string, SectorContext>>;
 }
 
 /**
- * Builds a point-in-time base-100 equal-weight EGX composite index AND
- * daily market breadth (% of constituents >= their 50-bar SMA) from a map
- * of constituent daily candle arrays.
+ * Builds a point-in-time base-100 equal-weight EGX composite index,
+ * daily market breadth (% of constituents >= their 50-bar SMA), AND
+ * historical point-in-time sectorContextsByDate (sector liquidity + rotation)
+ * from a map of constituent daily candle arrays.
  */
 export function buildCompositeBenchmark(
   stockCandlesMap: Map<string, Candle[]>
 ): CompositeBenchmarkResult {
   const symbols = Array.from(stockCandlesMap.keys());
   const breadthByDate = new Map<string, number>();
+  const sectorContextsByDate = new Map<string, Record<string, SectorContext>>();
   if (symbols.length === 0) {
-    return { benchmarkCandles: [], breadthByDate };
+    return { benchmarkCandles: [], breadthByDate, sectorContextsByDate };
   }
 
-  // Precompute date -> { close, above50 } lookup per symbol (strictly point-in-time)
+  interface SymDayEntry {
+    close: number;
+    prevClose?: number;
+    changePct: number;
+    volume: number;
+    avgVol10d: number;
+    turnover: number;
+    above50?: boolean;
+    perfW?: number;
+    perf1M?: number;
+    perf3M?: number;
+    date: Date;
+  }
+
+  // Precompute date -> entry lookup per symbol (strictly point-in-time)
   const dateSet = new Set<string>();
-  const perSymByDate = new Map<string, Map<string, { close: number; prevClose?: number; above50?: boolean; date: Date }>>();
+  const perSymByDate = new Map<string, Map<string, SymDayEntry>>();
+  const symSectorMap = new Map<string, string>();
 
   for (const sym of symbols) {
+    symSectorMap.set(sym, resolveCanonicalSector(sym));
     const arr = stockCandlesMap.get(sym) || [];
-    const byDate = new Map<string, { close: number; prevClose?: number; above50?: boolean; date: Date }>();
+    const byDate = new Map<string, SymDayEntry>();
     const closes = arr.map((c) => c.close);
+    const vols = arr.map((c) => c.volume);
 
     for (let i = 0; i < arr.length; i++) {
       const ds = arr[i].date.toISOString().slice(0, 10);
       dateSet.add(ds);
+      const close = arr[i].close;
+      const prevClose = i > 0 ? arr[i - 1].close : undefined;
+      const changePct = prevClose && prevClose > 0 ? ((close - prevClose) / prevClose) * 100 : 0;
       let above50: boolean | undefined;
       if (i >= 49) {
         const win = closes.slice(i - 49, i + 1);
         const sma50 = win.reduce((a, b) => a + b, 0) / 50;
-        above50 = closes[i] >= sma50;
+        above50 = close >= sma50;
       }
+      const volWin = vols.slice(Math.max(0, i - 10), i);
+      const avgVol10d = volWin.length > 0 ? volWin.reduce((a, b) => a + b, 0) / volWin.length : arr[i].volume;
+      const perfW = i >= 5 && closes[i - 5] > 0 ? ((close - closes[i - 5]) / closes[i - 5]) * 100 : undefined;
+      const perf1M = i >= 21 && closes[i - 21] > 0 ? ((close - closes[i - 21]) / closes[i - 21]) * 100 : undefined;
+      const perf3M = i >= 63 && closes[i - 63] > 0 ? ((close - closes[i - 63]) / closes[i - 63]) * 100 : undefined;
+
       byDate.set(ds, {
-        close: arr[i].close,
-        prevClose: i > 0 ? arr[i - 1].close : undefined,
+        close,
+        prevClose,
+        changePct,
+        volume: arr[i].volume,
+        avgVol10d,
+        turnover: close * arr[i].volume,
         above50,
+        perfW,
+        perf1M,
+        perf3M,
         date: arr[i].date,
       });
     }
@@ -91,6 +132,8 @@ export function buildCompositeBenchmark(
     let withSma50 = 0;
     let aboveSma50 = 0;
     let dateObj: Date | null = null;
+    let totalMarketTurnover = 0;
+    const secBuckets = new Map<string, SymDayEntry[]>();
 
     for (const sym of symbols) {
       const entry = perSymByDate.get(sym)?.get(ds);
@@ -103,6 +146,11 @@ export function buildCompositeBenchmark(
         withSma50++;
         if (entry.above50) aboveSma50++;
       }
+      totalMarketTurnover += entry.turnover;
+      const secKey = symSectorMap.get(sym) || 'General';
+      const arr = secBuckets.get(secKey) || [];
+      arr.push(entry);
+      secBuckets.set(secKey, arr);
     }
 
     if (dateObj && rets.length >= minConstituents) {
@@ -122,9 +170,107 @@ export function buildCompositeBenchmark(
     if (withSma50 >= minConstituents) {
       breadthByDate.set(ds, Number(((aboveSma50 / withSma50) * 100).toFixed(1)));
     }
+
+    if (secBuckets.size > 0 && totalMarketTurnover > 0) {
+      interface TempSec {
+        sectorKey: string;
+        turnover: number;
+        share: number;
+        avgSurge: number;
+        turnoverRatio: number;
+        dirFlow: number;
+        avgChg: number;
+        breadth: number;
+        phase: SectorRotationPhase;
+        perfW?: number;
+        perf1M?: number;
+        perf3M?: number;
+        stocksCount: number;
+      }
+      const list: TempSec[] = [];
+      for (const [sectorKey, entries] of secBuckets.entries()) {
+        const turnover = entries.reduce((s, e) => s + e.turnover, 0);
+        const share = Number(((turnover / totalMarketTurnover) * 100).toFixed(2));
+        const active = entries.filter((e) => e.volume > 0 && e.avgVol10d > 0);
+        const avgSurge =
+          active.length > 0
+            ? Number((active.reduce((s, e) => s + e.volume / e.avgVol10d, 0) / active.length).toFixed(2))
+            : 1.0;
+
+        let matchedCurr = 0;
+        let matchedExp = 0;
+        let upT = 0;
+        let downT = 0;
+        for (const e of entries) {
+          if (e.avgVol10d > 0 && e.close > 0) {
+            matchedCurr += e.turnover;
+            matchedExp += e.avgVol10d * e.close;
+          }
+          if (e.changePct > 0.15) upT += e.turnover;
+          else if (e.changePct < -0.15) downT += e.turnover;
+        }
+        const turnoverRatio = matchedExp > 0 ? Number((matchedCurr / matchedExp).toFixed(2)) : avgSurge;
+        const dirFlow = turnover > 0 ? Number(Math.max(-1, Math.min(1, (upT - downT) / turnover)).toFixed(3)) : 0;
+        const avgChg = Number((entries.reduce((s, e) => s + e.changePct, 0) / entries.length).toFixed(2));
+        const w50 = entries.filter((e) => e.above50 !== undefined);
+        const breadth = w50.length > 0 ? Number(((w50.filter((e) => e.above50).length / w50.length) * 100).toFixed(1)) : 50;
+
+        let phase: SectorRotationPhase = 'BASE_BUILDING';
+        if (avgSurge >= 1.2 && avgChg >= -1.0 && avgChg <= 2.5 && breadth >= 45) phase = 'ACCUMULATION';
+        else if (avgSurge >= 1.05 && avgChg > 1.5 && breadth >= 55) phase = 'MARKUP';
+        else if (breadth < 35 && avgChg < 0) phase = 'DISTRIBUTION';
+
+        const avgOpt = (vals: Array<number | undefined>) => {
+          const valid = vals.filter((v): v is number => v !== undefined);
+          return valid.length > 0 ? Number((valid.reduce((a, b) => a + b, 0) / valid.length).toFixed(2)) : undefined;
+        };
+
+        list.push({
+          sectorKey,
+          turnover,
+          share,
+          avgSurge,
+          turnoverRatio,
+          dirFlow,
+          avgChg,
+          breadth,
+          phase,
+          perfW: avgOpt(entries.map((e) => e.perfW)),
+          perf1M: avgOpt(entries.map((e) => e.perf1M)),
+          perf3M: avgOpt(entries.map((e) => e.perf3M)),
+          stocksCount: entries.length,
+        });
+      }
+
+      list.sort((a, b) => b.turnover - a.turnover);
+      const secRecord: Record<string, SectorContext> = {};
+      list.forEach((s, idx) => {
+        const phaseBonus = s.phase === 'ACCUMULATION' ? 100 : s.phase === 'MARKUP' ? 80 : s.phase === 'BASE_BUILDING' ? 45 : 0;
+        const rotScore = Math.max(10, Math.min(99, Math.round(Math.min(100, s.avgSurge * 50) * 0.35 + s.breadth * 0.35 + Math.min(100, s.share * 2) * 0.15 + phaseBonus * 0.15)));
+        secRecord[s.sectorKey] = {
+          sectorKey: s.sectorKey,
+          rotationPhase: s.phase,
+          rotationScore: rotScore,
+          breadthAboveEma50Percent: s.breadth,
+          liquiditySharePercent: s.share,
+          avgVolumeSurge: s.avgSurge,
+          inflowRank: idx + 1,
+          totalSectors: list.length,
+          totalTurnoverEgp: Math.round(s.turnover),
+          turnoverRatio: s.turnoverRatio,
+          directionalFlowRatio: s.dirFlow,
+          avgPriceChange: s.avgChg,
+          stocksCount: s.stocksCount,
+          perfW: s.perfW,
+          perf1M: s.perf1M,
+          perf3M: s.perf3M,
+        };
+      });
+      sectorContextsByDate.set(ds, secRecord);
+    }
   }
 
-  return { benchmarkCandles, breadthByDate };
+  return { benchmarkCandles, breadthByDate, sectorContextsByDate };
 }
 
 export interface BacktestTrade {
@@ -266,6 +412,22 @@ export function buildPointInTimeIndicators(
   const avgVol30 = volSlice.length > 0 ? volSlice.reduce((a, b) => a + b, 0) / volSlice.length : current.volume;
   const volumeRatio = avgVol30 > 0 ? Number((current.volume / avgVol30).toFixed(2)) : 1;
 
+  // Point-in-time weekly proxy indicators (derived strictly from candles[0..idx])
+  const ema10Weekly = closes.length >= 50 ? last(EMA.calculate({ values: closes, period: 50 })) : undefined;
+  const ema20Weekly = closes.length >= 100 ? last(EMA.calculate({ values: closes, period: 100 })) : undefined;
+  const sma50Weekly = closes.length >= 200 ? last(SMA.calculate({ values: closes, period: 200 })) : undefined;
+  const atrWeekly = atrVal !== undefined ? Number((atrVal * 2.24).toFixed(2)) : undefined;
+  let rsiWeekly: number | undefined;
+  if (closes.length >= 75) {
+    const weeklyCloses: number[] = [];
+    for (let k = closes.length - 1; k >= 0; k -= 5) {
+      weeklyCloses.push(closes[k]);
+    }
+    weeklyCloses.reverse();
+    const wRsi = last(RSI.calculate({ values: weeklyCloses, period: 14 }));
+    if (wRsi !== undefined) rsiWeekly = Number(wRsi.toFixed(2));
+  }
+
   return {
     rsi: rsiVal !== undefined ? Number(rsiVal.toFixed(2)) : 50,
     sma20: sma20Val !== undefined ? Number(sma20Val.toFixed(2)) : price,
@@ -274,6 +436,11 @@ export function buildPointInTimeIndicators(
     ema20: ema20Val !== undefined ? Number(ema20Val.toFixed(2)) : undefined,
     ema50: ema50Val !== undefined ? Number(ema50Val.toFixed(2)) : undefined,
     ema200: ema200Val !== undefined ? Number(ema200Val.toFixed(2)) : undefined,
+    ema10Weekly: ema10Weekly !== undefined ? Number(ema10Weekly.toFixed(2)) : undefined,
+    ema20Weekly: ema20Weekly !== undefined ? Number(ema20Weekly.toFixed(2)) : undefined,
+    sma50Weekly: sma50Weekly !== undefined ? Number(sma50Weekly.toFixed(2)) : undefined,
+    rsiWeekly,
+    atrWeekly,
     macd: macdVal
       ? {
           macd: macdVal.MACD !== undefined ? Number(macdVal.MACD.toFixed(4)) : undefined,
@@ -489,6 +656,7 @@ export function runBacktestOnCandles(
         thresholdOverrides: options.thresholdOverrides,
         usdEgpRate: 49.5,
         marketBreadthAbove50Percent: options.breadthByDate?.get(dateStr),
+        sectors: options.sectorContextsByDate?.get(dateStr),
       };
       if (bench && benchIdx !== undefined) {
         const bCloses = bench.slice(0, benchIdx + 1).map((c) => c.close);
@@ -513,6 +681,11 @@ export function runBacktestOnCandles(
       );
 
       // Exit evaluation on current bar (conservative: SL checked before TP1)
+      const isWeeklyMode = options.mode === 'WEEKLY' && Boolean(analysis.weeklyRec);
+      const effSignal = isWeeklyMode ? analysis.weeklyRec!.signal : analysis.signalType;
+      const effStopLoss = isWeeklyMode ? analysis.weeklyRec!.stopLoss : analysis.suggestedStopLoss;
+      const effTarget1 = isWeeklyMode ? analysis.weeklyRec!.target1 : analysis.suggestedTarget.target1;
+
       if (openPos) {
         let exitPrice: number | null = null;
         let exitReason: BacktestTrade['exitReason'] | null = null;
@@ -524,7 +697,7 @@ export function runBacktestOnCandles(
         } else if (bar.high >= openPos.target1) {
           exitPrice = openPos.target1;
           exitReason = 'TP1';
-        } else if (analysis.signalType === 'SELL' || analysis.signalType === 'STRONG_SELL') {
+        } else if (effSignal === 'SELL' || effSignal === 'STRONG_SELL') {
           exitPrice = nextBar.open;
           exitReason = 'SELL_SIGNAL';
         } else if (holdDays >= maxHold) {
@@ -554,18 +727,18 @@ export function runBacktestOnCandles(
           });
           openPos = null;
         }
-      } else if (analysis.signalType === 'BUY' || analysis.signalType === 'STRONG_BUY') {
+      } else if (effSignal === 'BUY' || effSignal === 'STRONG_BUY') {
         // Enter strictly at NEXT bar's open (zero look-ahead)
         const entryPrice = nextBar.open;
-        if (entryPrice > 0 && analysis.suggestedStopLoss < entryPrice) {
+        if (entryPrice > 0 && effStopLoss < entryPrice) {
           openPos = {
             entryDate: nextBar.date.toISOString().slice(0, 10),
             entryPrice,
-            stopLoss: analysis.suggestedStopLoss,
-            target1: analysis.suggestedTarget.target1 > entryPrice
-              ? analysis.suggestedTarget.target1
+            stopLoss: effStopLoss,
+            target1: effTarget1 > entryPrice
+              ? effTarget1
               : round2(entryPrice * 1.05),
-            riskPerShare: Math.max(entryPrice * 0.005, entryPrice - analysis.suggestedStopLoss),
+            riskPerShare: Math.max(entryPrice * 0.005, entryPrice - effStopLoss),
             entryIdx: i + 1,
             regime,
           };

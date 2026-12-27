@@ -119,6 +119,7 @@ export interface BenchmarkContext {
   sectors?: Record<string, SectorContext>;
   marketBreadthAbove50Percent?: number;
   investorFlows?: InvestorFlowData;
+  openingRanges?: Record<string, { high: number; low: number }>;
   evaluationTime?: Date;
   weightOverrides?: Partial<Record<keyof PillarBreakdown, number>>;
   thresholdOverrides?: {
@@ -327,4 +328,9 @@ export interface IntradayTrade {
   status: 'OPEN' | 'CLOSED_TARGET_HIT' | 'CLOSED_STOP_LOSS_HIT' | 'CLOSED_EOD';
   closePrice?: number;
   pnlPercentage?: number;
+  sectorKey?: string;
+  initialStopLossPrice?: number;
+  tp1Hit?: boolean;
+  tp1HitTime?: string;
+  tp1HitPrice?: number;
 }

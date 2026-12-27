@@ -24,7 +24,7 @@ npm run build
 # 4. Create .env configuration
 echo "🔑 Writing environment configuration..."
 cat <<EOT > .env
-TELEGRAM_BOT_TOKEN=8640417766:AAHCYMvRWnhAvioS5GKwGszt9MULys-obZg
+TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:?Set TELEGRAM_BOT_TOKEN in env}
 TELEGRAM_CHAT_ID=
 POLL_INTERVAL_MINUTES=5
 MARKET_HOURS_ONLY=false

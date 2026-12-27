@@ -1,18 +1,15 @@
 import { Client } from 'ssh2';
+import { getAzureSshConfig, getAzureSudoPrefix } from './sshConfig';
 
 const conn = new Client();
 
 console.log('📡 Connecting via SSH to Azure VM (20.91.240.54)...');
 
-conn.on('keyboard-interactive', (name, instructions, instructionsLang, prompts, finish) => {
-  finish(['azureuserSami@11095']);
-});
-
 conn.on('ready', () => {
   console.log('✅ SSH Connection established!');
-  
+
   const commands = [
-    'echo azureuserSami@11095 | sudo -S pm2 restart egx-stock-bot',
+    `${getAzureSudoPrefix()} pm2 restart egx-stock-bot`,
     'sleep 2',
     'curl -s http://127.0.0.1:5000/api/intraday-trades'
   ].join(' && echo "\n---COMMAND-SEPARATOR---\n" && ');
@@ -35,12 +32,4 @@ conn.on('ready', () => {
   });
 }).on('error', (err) => {
   console.error('❌ SSH Connection Error:', err.message);
-}).connect({
-  host: '20.91.240.54',
-  port: 2222,
-  username: 'azureuser',
-  password: 'azureuserSami@11095',
-  tryKeyboard: true,
-  readyTimeout: 30000,
-  keepaliveInterval: 5000
-});
+}).connect(getAzureSshConfig());

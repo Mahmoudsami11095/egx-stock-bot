@@ -18,6 +18,8 @@ interface Profile {
 const UNIVERSE = [
   'COMI', 'TMGH', 'SWDY', 'ABUK', 'AMOC', 'ETEL',
   'ORAS', 'ADIB', 'JUFO', 'EFID', 'ORWE', 'EGAL',
+  'FWRY', 'HRHO', 'SKPC', 'MFPC', 'PHDC', 'HELI',
+  'EMFD', 'CLHO',
 ];
 
 const PROFILES: Profile[] = [
@@ -145,13 +147,13 @@ function fmtAgg(m: AggregateMetrics): string {
   return `T=${String(m.trades).padStart(3)} | Win=${m.winPct.toFixed(1).padStart(5)}% | PF=${m.pf.toFixed(2).padStart(5)} | Exp=${(m.expectancyPct >= 0 ? '+' : '') + m.expectancyPct.toFixed(2)}% | DD=${m.avgMaxDdPct.toFixed(1)}% | Sh=${m.avgSharpe.toFixed(2)}`;
 }
 
-async function fetchUniverse(symbols: string[]): Promise<Map<string, Candle[]>> {
+async function fetchUniverse(symbols: string[], range: string = '2y'): Promise<Map<string, Candle[]>> {
   const map = new Map<string, Candle[]>();
   const batchSize = 4;
   for (let i = 0; i < symbols.length; i += batchSize) {
     const chunk = symbols.slice(i, i + batchSize);
     const results = await Promise.all(
-      chunk.map(async (sym) => ({ sym, candles: await fetchYahooHistoricalCandles(sym, '1y') }))
+      chunk.map(async (sym) => ({ sym, candles: await fetchYahooHistoricalCandles(sym, range) }))
     );
     for (const r of results) {
       if (r.candles.length >= 80) {
@@ -180,11 +182,14 @@ function getStockMeta(sym: string): StockMeta {
 }
 
 async function main(): Promise<void> {
-  const args = process.argv.slice(2).map((s) => s.toUpperCase());
+  const rawArgs = process.argv.slice(2);
+  const rangeArg = rawArgs.find((a) => a.startsWith('--range='));
+  const range = rangeArg ? rangeArg.split('=')[1] : '2y';
+  const args = rawArgs.filter((a) => !a.startsWith('--')).map((s) => s.toUpperCase());
   const symbols = args.length > 0 ? args : UNIVERSE;
 
-  console.log(`\n🔬 EGX Multi-Stock Signal Weight Calibration (${symbols.length} tickers, 0.50% round-trip EGX costs)`);
-  const candlesMap = await fetchUniverse(symbols);
+  console.log(`\n🔬 EGX Multi-Stock Signal Weight Calibration (${symbols.length} tickers, range=${range}, 0.50% round-trip EGX costs)`);
+  const candlesMap = await fetchUniverse(symbols, range);
   console.log(`✅ Loaded ${candlesMap.size}/${symbols.length} tickers with >= 80 daily bars`);
 
   if (candlesMap.size < 2) {
@@ -192,8 +197,8 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  const { benchmarkCandles, breadthByDate } = buildCompositeBenchmark(candlesMap);
-  console.log(`📈 Composite EGX Benchmark built: ${benchmarkCandles.length} bars, ${breadthByDate.size} breadth days\n`);
+  const { benchmarkCandles, breadthByDate, sectorContextsByDate } = buildCompositeBenchmark(candlesMap);
+  console.log(`📈 Composite EGX Benchmark built: ${benchmarkCandles.length} bars, ${breadthByDate.size} breadth days, ${sectorContextsByDate.size} sector days\n`);
 
   console.log('═══ Profile Comparison (IS = first 70% | OOS = last 30%) ═══');
   let baselineIs: AggregateMetrics | null = null;
@@ -209,6 +214,7 @@ async function main(): Promise<void> {
         maxHoldingBars: 20,
         benchmarkCandles,
         breadthByDate,
+        sectorContextsByDate,
         weightOverrides: p.weights,
         thresholdOverrides: p.thresholds,
       });
@@ -238,8 +244,27 @@ async function main(): Promise<void> {
     console.log(`  OOS: ${fmtAgg(oosAgg)}`);
   }
 
-  // Aggregate 7-pillar ablation on A_Baseline across full 1Y universe
-  console.log('\n═══ Aggregate 7-Pillar Ablation (A_Baseline, Full 1Y) ═══');
+  // Weekly (1-4W) swing mode summary
+  const weeklyIs: BacktestReport[] = [];
+  const weeklyOos: BacktestReport[] = [];
+  for (const [sym, candles] of candlesMap.entries()) {
+    const wfW = runWalkForwardBacktest(getStockMeta(sym), candles, {
+      warmupBars: 60,
+      maxHoldingBars: 20,
+      mode: 'WEEKLY',
+      benchmarkCandles,
+      breadthByDate,
+      sectorContextsByDate,
+    });
+    weeklyIs.push(wfW.inSample);
+    weeklyOos.push(wfW.outOfSample);
+  }
+  console.log('\n═══ Weekly Swing Mode (1-4 Weeks) ═══');
+  console.log(`  IS : ${fmtAgg(aggregate(weeklyIs))}`);
+  console.log(`  OOS: ${fmtAgg(aggregate(weeklyOos))}`);
+
+  // Aggregate 7-pillar ablation on A_Baseline across full universe
+  console.log(`\n═══ Aggregate 7-Pillar Ablation (A_Baseline, Full ${range.toUpperCase()}) ═══`);
   const pillarTotals = new Map<keyof PillarBreakdown, { retSum: number; winSum: number; pfSum: number; count: number }>();
 
   for (const [sym, candles] of candlesMap.entries()) {
@@ -248,6 +273,7 @@ async function main(): Promise<void> {
       maxHoldingBars: 20,
       benchmarkCandles,
       breadthByDate,
+      sectorContextsByDate,
     });
     for (const row of abl.ablations) {
       const acc = pillarTotals.get(row.removedPillar) || { retSum: 0, winSum: 0, pfSum: 0, count: 0 };

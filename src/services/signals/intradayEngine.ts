@@ -6,7 +6,7 @@ import {
   StockQuote,
   TechnicalIndicators,
 } from '../../types/stock';
-import { getEgxSessionProgress, isEgxLateSessionCutoff } from './egxCalendar';
+import { getEgxSessionProgress, isEgxLateSessionCutoff, isEgxOpeningCooldown } from './egxCalendar';
 import { clamp } from './factors';
 
 export interface IntradayEngineInput {
@@ -16,6 +16,7 @@ export interface IntradayEngineInput {
   sectorLiquidityScore: number | null;
   sectorContext?: SectorContext;
   activeVetoes: string[];
+  openingRange?: { high: number; low: number };
   now?: Date;
 }
 
@@ -52,6 +53,7 @@ export function computeIntradayRecommendation(
     sectorLiquidityScore,
     sectorContext,
     activeVetoes,
+    openingRange,
     now = new Date(),
   } = input;
 
@@ -116,6 +118,17 @@ export function computeIntradayRecommendation(
   } else if (intradayRvol < 0.5) {
     intradayScore -= 0.5;
     intradayReasons.push(`ضعف في السيولة اللحظية (${intradayRvol}x الوتيرة اليومية)`);
+  }
+
+  // 4B. Opening Range Breakout (ORB) confirmation (±0.5)
+  if (openingRange && openingRange.high > 0 && openingRange.low > 0) {
+    if (price > openingRange.high && paceVolumeSpike && chg > 0) {
+      intradayScore += 0.5;
+      intradayReasons.push(`🚀 اختراق نطاق الافتتاح (ORB > ${openingRange.high.toFixed(2)} ج.م) بسيولة مرتفعة`);
+    } else if (price < openingRange.low && paceVolumeSpike && chg < 0) {
+      intradayScore -= 0.5;
+      intradayReasons.push(`🔻 كسر نطاق الافتتاح (ORB < ${openingRange.low.toFixed(2)} ج.م) بضغط بيعي`);
+    }
   }
 
   // 5. Intraday Momentum — RSI|15 preferred over daily RSI (+0.5 / -1.0)
@@ -256,6 +269,11 @@ export function computeIntradayRecommendation(
       intradaySignal = 'NEUTRAL';
       intradayReasons.push(
         `🛑 عائد/مخاطرة لحظي غير كافٍ (R:R=${intradayRiskReward}:1) قرب الحد السعري — تم تعليق الشراء اللحظي.`
+      );
+    } else if (isEgxOpeningCooldown(now)) {
+      intradaySignal = 'NEUTRAL';
+      intradayReasons.push(
+        '⏳ فترة تذبذب الافتتاح (10:00-10:15 القاهرة) — انتظار استقرار السعر قبل فتح صفقات لحظية.'
       );
     } else if (isEgxLateSessionCutoff(now)) {
       intradaySignal = 'NEUTRAL';

@@ -1,9 +1,13 @@
 const https = require('https');
 const http = require('http');
 
-const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '8640417766:AAHCYMvRWnhAvioS5GKwGszt9MULys-obZg';
+const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 
 function sendTelegramMessage(chatId, text, replyMarkup = null) {
+  if (!TELEGRAM_BOT_TOKEN) {
+    console.error('TELEGRAM_BOT_TOKEN is not configured.');
+    return Promise.resolve(null);
+  }
   return new Promise((resolve) => {
     const payload = JSON.stringify({
       chat_id: chatId,

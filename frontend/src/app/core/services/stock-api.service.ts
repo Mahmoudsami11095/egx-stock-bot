@@ -73,6 +73,7 @@ const DEFAULT_GOLD_PRICES: GoldPrices = {
 export class StockApiService {
   public stocks = signal<StockAnalysisResult[]>([]);
   public topBuys = signal<StockAnalysisResult[]>([]);
+  public topWeeklyBuys = signal<StockAnalysisResult[]>([]);
   public topIntradayBuys = signal<StockAnalysisResult[]>([]);
   public topIntradaySells = signal<StockAnalysisResult[]>([]);
   public openTrades = signal<IntradayTrade[]>([]);
@@ -116,8 +117,10 @@ export class StockApiService {
       return;
     }
 
-    // Connect via secure Cloudflare Tunnel endpoint directly to Azure VM WebSocket engine
-    const wsUrl = 'wss://local-stem-obviously-calcium.trycloudflare.com/ws/live-stocks';
+    // Configurable WebSocket endpoint (supports persistent named Cloudflare Tunnel via localStorage)
+    const wsUrl =
+      localStorage.getItem('EGX_WS_URL') ||
+      'wss://local-stem-obviously-calcium.trycloudflare.com/ws/live-stocks';
 
     try {
       const ws = new WebSocket(wsUrl);
@@ -239,12 +242,28 @@ export class StockApiService {
   private applyStockData(data: StockAnalysisResult[], fromCache: boolean): void {
     const isHalalOnly = (s: StockAnalysisResult) => s.shariaTier !== 'NON_COMPLIANT';
     const isBuySignal = (s: StockAnalysisResult) => s.signalType === 'BUY' || s.signalType === 'STRONG_BUY';
+    const isWeeklyBuy = (s: StockAnalysisResult) => s.weeklyRec?.signal === 'BUY' || s.weeklyRec?.signal === 'STRONG_BUY';
     const isIntradayBuy = (s: StockAnalysisResult) => s.intradaySignal === 'BUY' || s.intradaySignal === 'STRONG_BUY';
     const isIntradaySell = (s: StockAnalysisResult) => s.intradaySignal === 'SELL' || s.intradaySignal === 'STRONG_SELL';
+    const confBoost = (c?: string) => (c === 'HIGH' ? 15 : c === 'MEDIUM' ? 5 : -10);
 
     const sortedData = [...data].sort((a, b) => b.fairValueUpsidePercent - a.fairValueUpsidePercent);
     this.stocks.set(sortedData);
-    this.topBuys.set(sortedData.filter(s => isHalalOnly(s) && isBuySignal(s)).slice(0, 4));
+
+    // Rank Top Buys by composite signal score + confidence (fair value upside as tie-breaker)
+    const rankedBuys = sortedData
+      .filter(s => isHalalOnly(s) && isBuySignal(s))
+      .sort((a, b) => {
+        const scoreDiff = (b.signalScore + confBoost(b.signalConfidence)) - (a.signalScore + confBoost(a.signalConfidence));
+        return scoreDiff !== 0 ? scoreDiff : b.fairValueUpsidePercent - a.fairValueUpsidePercent;
+      });
+    this.topBuys.set(rankedBuys.slice(0, 4));
+
+    // Top Weekly (1-4 Weeks) opportunities sorted by weekly score
+    const weeklyRanked = sortedData
+      .filter(s => isHalalOnly(s) && isWeeklyBuy(s))
+      .sort((a, b) => (b.weeklyRec?.score ?? 0) - (a.weeklyRec?.score ?? 0));
+    this.topWeeklyBuys.set(weeklyRanked.slice(0, 4));
 
     // Intraday (scalping/session) recommendations - sorted by intraday score
     const intradaySorted = [...data].sort((a, b) => (b.intradayScore || 0) - (a.intradayScore || 0));

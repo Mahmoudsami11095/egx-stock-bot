@@ -424,9 +424,14 @@ type ActiveTab = 'SIGNALS' | 'OPEN_TRADES' | 'CLOSED_TRADES';
                 </span>
                 <span class="text-[10px] text-gray-400 block mt-0.5">بدأت: {{ formatDate(trade.entryTime) }}</span>
               </div>
-              <span class="bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-[10px] font-bold px-2.5 py-0.5 rounded-full">
-                ACTIVE OPEN
-              </span>
+              <div class="flex flex-col items-end gap-1">
+                <span class="bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-[10px] font-bold px-2.5 py-0.5 rounded-full">
+                  ACTIVE OPEN
+                </span>
+                <span *ngIf="trade.tp1Hit" class="bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[10px] font-bold px-2 py-0.5 rounded-full">
+                  ✅ TP1 محقق — الوقف عند التعادل
+                </span>
+              </div>
             </div>
 
             <!-- Prices and Live P&L -->

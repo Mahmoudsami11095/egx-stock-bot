@@ -28,8 +28,8 @@ async function bootstrap() {
   const shariaService = new ShariaService();
   const intradayTracker = new IntradayTrackerService();
   const telegramBot = new TelegramBotService(stateManager, dataFetcher, signalDetector, intradayTracker);
-  const cronScheduler = new CronSchedulerService(stateManager, dataFetcher, signalDetector, telegramBot, intradayTracker);
   const egxLiveScraper = new EgxLiveScraperService();
+  const cronScheduler = new CronSchedulerService(stateManager, dataFetcher, signalDetector, telegramBot, intradayTracker, egxLiveScraper);
 
   // 1. Create HTTP & WebSocket Server for Angular SPA & Live Tick Feed
   const app = express();
@@ -106,7 +106,10 @@ async function bootstrap() {
       const watchlist = stateManager.getWatchlist();
       const batchResults = await dataFetcher.getBatchQuoteAndIndicators(watchlist, source);
       const regime = dataFetcher.getMarketRegime();
-      const benchmarkContext = dataFetcher.getBenchmarkContext();
+      const benchmarkContext = {
+        ...dataFetcher.getBenchmarkContext(),
+        openingRanges: egxLiveScraper.getOpeningRangesMap(),
+      };
       const results = [];
       for (const item of batchResults) {
         const analysis = signalDetector.analyzeStockWithIndicators(

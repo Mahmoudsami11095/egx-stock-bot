@@ -180,3 +180,38 @@ export function formatWatchlistStatus(analyses: StockAnalysisResult[]): string {
   text += `<i>💡 استخدم <code>/signals TICKER</code> للحصول على خطة تداول تفصيلية لسهم محدد.</i>`;
   return text;
 }
+
+export function formatWeeklyOpportunities(analyses: StockAnalysisResult[]): string {
+  const withWeekly = analyses.filter((a) => a.weeklyRec);
+  const buys = withWeekly
+    .filter((a) => a.weeklyRec!.signal === 'STRONG_BUY' || a.weeklyRec!.signal === 'BUY')
+    .sort((a, b) => b.weeklyRec!.score - a.weeklyRec!.score);
+
+  const list = (buys.length > 0 ? buys : [...withWeekly].sort((a, b) => b.weeklyRec!.score - a.weeklyRec!.score)).slice(0, buys.length > 0 ? 8 : 3);
+
+  let text = `<b>📅 أفضل فرص التداول الأسبوعي (1 - 4 أسابيع)</b>\n`;
+  text += buys.length > 0
+    ? `<i>مرتبة حسب أعلى درجة توافق أسبوعية (الاتجاه + الزخم + سيولة السهم والقطاع + القوة النسبية)</i>\n\n`
+    : `<i>⚠️ لا توجد إشارات شراء أسبوعية مؤكدة حالياً — أعلى 3 أسهم مراقبة:</i>\n\n`;
+
+  for (const a of list) {
+    const w = a.weeklyRec!;
+    const badge = getSignalEmoji(w.signal);
+    const sign = w.score > 0 ? '+' : '';
+    text += `<b>${a.quote.symbol} - ${a.quote.nameAr}</b>\n`;
+    text += `${badge} | النتيجة: <code>${sign}${w.score}/100</code>\n`;
+    text += `• 📥 دخول: <code>${w.entryZone.min} - ${w.entryZone.max} ج.م</code>\n`;
+    text += `• 🎯 هدف 1: <code>${w.target1}</code> | 🚀 هدف 2: <code>${w.target2}</code>\n`;
+    text += `• 🛑 وقف: <code>${w.stopLoss}</code> | ⚖️ R:R: <code>1:${w.riskRewardRatio}</code>\n`;
+    if (a.indicators.rsiWeekly !== undefined) {
+      text += `• 📊 RSI (1W): <code>${a.indicators.rsiWeekly}</code>\n`;
+    }
+    if (w.reasons[0]) {
+      text += `• 💡 ${w.reasons[0]}\n`;
+    }
+    text += `\n`;
+  }
+
+  text += `⚠️ <i>تحليل آلي لأغراض المتابعة التعليمية وليس توصية استثمارية ملزمة.</i>`;
+  return text;
+}

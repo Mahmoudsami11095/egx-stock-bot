@@ -8,13 +8,16 @@ import { SignalStore } from '../services/signals/signalStore';
 import { isEgxAfterClose, isEgxMarketOpen, isEgxTradingDay } from '../services/signals/egxCalendar';
 import {
   applyHardVetoes,
+  classifyCatalystHeadline,
   computeIntradayRecommendation,
   computeInvestorFlowScore,
   computeStructuralTradePlan,
   computeWeeklyRecommendation,
   evaluateCatalystStatus,
   getEgxSessionProgress,
+  isEgxOpeningCooldown,
   loadStockasticLive,
+  parseArabicFlowHeadline,
   PILLAR_WEIGHTS,
   resolveCanonicalSector,
   resolveEnrichedFundamentals,
@@ -24,6 +27,7 @@ import {
   scoreSectorLiquidity,
   scoreVolumeAndLiquidity,
 } from '../services/signals';
+import { formatWeeklyOpportunities } from '../bot/templates';
 import { buildCompositeBenchmark, runBacktestOnCandles, runPillarAblation, runWalkForwardBacktest } from '../backtest/egxBacktester';
 import { evaluateShadowTelemetry } from '../backtest/shadowTelemetry';
 import { BenchmarkContext, Candle, SectorContext, StockQuote, TechnicalIndicators } from '../types/stock';
@@ -990,10 +994,229 @@ async function runTests(): Promise<void> {
     assert.strictEqual(sparse.horizonLabel, '1 - 4 أسابيع');
   });
 
+  // 29. Intraday Opening Cooldown & ORB confirmation
+  await test('29. Opening cooldown blocks 10:05 Cairo buys and ORB breakout boosts score with volume surge', () => {
+    const open1005 = new Date('2026-12-27T08:05:00Z'); // 10:05 Cairo
+    const mid1130 = new Date('2026-12-27T09:30:00Z');  // 11:30 Cairo
+    assert.strictEqual(isEgxOpeningCooldown(open1005), true);
+    assert.strictEqual(isEgxOpeningCooldown(mid1130), false);
+
+    const cooled = computeIntradayRecommendation({
+      quote: makeQuote({ currentPrice: 100, previousClose: 98, dayHigh: 101, dayLow: 98, changePercent: 2.0 }),
+      indicators: makeIndicators({ rsi15m: 62, macd15m: 0.2, macdSignal15m: 0.1, ema20_15m: 99, ema20_60m: 98, vwap: 99, volumeRatio: 0.4 }),
+      marketRegime: 'BULLISH',
+      sectorLiquidityScore: 55,
+      activeVetoes: [],
+      now: open1005,
+    });
+    assert.strictEqual(cooled.intradaySignal, 'NEUTRAL');
+    assert.ok(cooled.intradayReasons.some((r) => r.includes('تذبذب الافتتاح')));
+
+    const baseOrb = computeIntradayRecommendation({
+      quote: makeQuote({ currentPrice: 101, previousClose: 99, dayHigh: 101.2, dayLow: 99, changePercent: 2.0 }),
+      indicators: makeIndicators({ rsi: 50, macd: undefined, vwap: 99.5, volumeRatio: 0.8 }), // paceRvol = 2.4x
+      marketRegime: 'BULLISH',
+      sectorLiquidityScore: null,
+      activeVetoes: [],
+      now: mid1130,
+    });
+    const withOrb = computeIntradayRecommendation({
+      quote: makeQuote({ currentPrice: 101, previousClose: 99, dayHigh: 101.2, dayLow: 99, changePercent: 2.0 }),
+      indicators: makeIndicators({ rsi: 50, macd: undefined, vwap: 99.5, volumeRatio: 0.8 }),
+      marketRegime: 'BULLISH',
+      sectorLiquidityScore: null,
+      openingRange: { high: 100.2, low: 98.8 },
+      activeVetoes: [],
+      now: mid1130,
+    });
+    assert.ok(withOrb.intradayScore > baseOrb.intradayScore, `Expected ORB breakout score (${withOrb.intradayScore}) > base (${baseOrb.intradayScore})`);
+    assert.ok(withOrb.intradayReasons.some((r) => r.includes('ORB')));
+  });
+
+  // 30. Staged TP1 partial exit + breakeven stop + blended PnL
+  await test('30. IntradayTracker staged TP1 raises stop to breakeven, targets TP2, and computes 50/50 blended PnL', async () => {
+    const tmpFile = path.join(os.tmpdir(), `egx_test_tp1_${Date.now()}.json`);
+    fs.writeFileSync(
+      tmpFile,
+      JSON.stringify([
+        {
+          id: 'TP1_TEST',
+          symbol: 'COMI',
+          recommendationType: 'BUY',
+          entryPrice: 100,
+          targetPrice: 104,
+          stopLossPrice: 98.5,
+          tp1: 102,
+          tp2: 104,
+          tp3: 106,
+          entryTime: new Date().toISOString(),
+          status: 'OPEN',
+        },
+      ]),
+      'utf-8'
+    );
+    const tracker = new IntradayTrackerService(tmpFile);
+    const noopBot: any = { broadcastRawMessage: async () => {} };
+
+    // Hit TP1 (102.0) -> partial exit, stop raised to breakeven (100.3), target moved to TP2 (104)
+    await tracker.checkTradeClosures([{ symbol: 'COMI', price: 102.0 }], noopBot);
+    let open = tracker.getOpenTrades();
+    assert.strictEqual(open.length, 1);
+    assert.strictEqual(open[0].tp1Hit, true);
+    assert.strictEqual(open[0].targetPrice, 104);
+    assert.ok(open[0].stopLossPrice >= 100.3 && open[0].stopLossPrice < 102.0, `Expected breakeven stop ~100.3, got ${open[0].stopLossPrice}`);
+
+    // Now hit TP2 (104.0) -> blended PnL = 0.5*(+2%) + 0.5*(+4%) = +3.0%
+    await tracker.checkTradeClosures([{ symbol: 'COMI', price: 104.0 }], noopBot);
+    open = tracker.getOpenTrades();
+    const closed = tracker.getClosedTrades();
+    fs.unlinkSync(tmpFile);
+    assert.strictEqual(open.length, 0);
+    assert.strictEqual(closed.length, 1);
+    assert.strictEqual(closed[0].status, 'CLOSED_TARGET_HIT');
+    assert.strictEqual(closed[0].pnlPercentage, 3.0);
+  });
+
+  // 31. Concurrency, per-sector caps, and daily max loss pause
+  await test('31. IntradayTracker enforces maxConcurrent (4), maxPerSector (2), and dailyMaxLoss (-2.5%) pause', async () => {
+    const tmpFile = path.join(os.tmpdir(), `egx_test_caps_${Date.now()}.json`);
+    const tracker = new IntradayTrackerService(tmpFile);
+    const noopBot: any = { broadcastRawMessage: async () => {} };
+    const midTime = new Date('2026-12-27T09:30:00Z'); // 11:30 Cairo Sunday
+
+    const mkAnalysis = (sym: string, sectorKey: string): any => ({
+      quote: makeQuote({ symbol: sym, currentPrice: 100 }),
+      intradaySignal: 'BUY',
+      intradayEntry: 100,
+      intradayTarget: 103,
+      intradayStopLoss: 98.5,
+      intradayTp1: 102,
+      intradayTp2: 103,
+      intradayTp3: 104,
+      intradayReasons: ['test'],
+      activeVetoes: [],
+      positionSizePercent: 5,
+      sectorContext: { sectorKey, rotationPhase: 'MARKUP', rotationScore: 80, breadthAboveEma50Percent: 70, liquiditySharePercent: 15, avgVolumeSurge: 1.5, inflowRank: 1, totalSectors: 10 },
+    });
+
+    // Try opening 3 Banks (cap 2) + 2 Real Estate + 1 Fertilizers (total cap 4)
+    await tracker.trackAndCheck(
+      [
+        mkAnalysis('COMI', 'Banks'),
+        mkAnalysis('ADIB', 'Banks'),
+        mkAnalysis('CIEB', 'Banks'), // blocked by per-sector cap (2)
+        mkAnalysis('TMGH', 'Real Estate'),
+        mkAnalysis('PHDC', 'Real Estate'),
+        mkAnalysis('ABUK', 'Fertilizers'), // blocked by total cap (4)
+      ],
+      noopBot,
+      midTime
+    );
+
+    const openSyms = tracker.getOpenTrades().map((t) => t.symbol);
+    assert.strictEqual(openSyms.length, 4, `Expected max 4 open trades, got ${openSyms.length}: ${openSyms.join(',')}`);
+    assert.ok(!openSyms.includes('CIEB'), 'CIEB must be blocked by max 2 per sector');
+    assert.ok(!openSyms.includes('ABUK'), 'ABUK must be blocked by max 4 concurrent');
+
+    // Now test daily max loss pause (-2.5%)
+    const tmpLoss = path.join(os.tmpdir(), `egx_test_loss_${Date.now()}.json`);
+    fs.writeFileSync(
+      tmpLoss,
+      JSON.stringify([
+        {
+          id: 'LOSS_1',
+          symbol: 'AMOC',
+          recommendationType: 'BUY',
+          entryPrice: 10,
+          targetPrice: 10.5,
+          stopLossPrice: 9.7,
+          entryTime: midTime.toISOString(),
+          closeTime: midTime.toISOString(),
+          closePrice: 9.7,
+          pnlPercentage: -3.0,
+          status: 'CLOSED_STOP_LOSS_HIT',
+        },
+      ]),
+      'utf-8'
+    );
+    const lossTracker = new IntradayTrackerService(tmpLoss);
+    await lossTracker.trackAndCheck([mkAnalysis('COMI', 'Banks')], noopBot, midTime);
+    assert.strictEqual(lossTracker.getOpenTrades().length, 0, 'Daily max loss (-3.0% <= -2.5%) must pause new opens');
+
+    fs.unlinkSync(tmpFile);
+    fs.unlinkSync(tmpLoss);
+  });
+
+  // 32. Automated catalyst & investor flow headline parsers
+  await test('32. marketDataHarvester parses EGX suspension/dividend/earnings and Arabic net flow headlines', () => {
+    const susp = classifyCatalystHeadline('البورصة تقرر إيقاف التداول على سهم شركة XYZ');
+    assert.deepStrictEqual(susp, { type: 'SUSPENDED', impact: 'NEGATIVE' });
+
+    const div = classifyCatalystHeadline('توزيع كوبون نقدي بقيمة 2 جنيه للسهم');
+    assert.deepStrictEqual(div, { type: 'EX_DIVIDEND', impact: 'POSITIVE' });
+
+    const earn = classifyCatalystHeadline('ارتفاع صافي الأرباح في نتائج أعمال الربع الثالث');
+    assert.deepStrictEqual(earn, { type: 'EARNINGS', impact: 'POSITIVE' });
+
+    const flows = parseArabicFlowHeadline('المؤسسات تتجه نحو صافي شراء بقيمة 150.5 مليون جنيه والأجانب صافي بيع 80 مليون جنيه');
+    assert.strictEqual(flows.institutionsNetEgp, 150_500_000);
+    assert.strictEqual(flows.foreignNetEgp, -80_000_000);
+  });
+
+  // 33. Telegram /weekly HTML formatter
+  await test('33. formatWeeklyOpportunities renders ranked weekly setups cleanly', () => {
+    const sample = detector.analyzeStockWithIndicators(sampleStock, makeQuote(), makeIndicators({ ema10Weekly: 96, ema20Weekly: 92, sma50Weekly: 85, rsiWeekly: 58, macdWeekly: 1.5, macdSignalWeekly: 0.7 }), 135, 'HIGH', 'BULLISH', bullBenchmark);
+    const html = formatWeeklyOpportunities([sample]);
+    assert.ok(html.includes('COMI') && html.includes('1 - 4 أسابيع') && html.includes('هدف 1'));
+  });
+
+  // 34. Backtester emits point-in-time sectorContextsByDate & runs WEEKLY mode
+  await test('34. buildCompositeBenchmark builds sectorContextsByDate and backtester runs WEEKLY mode', () => {
+    const startMs = Date.parse('2026-01-01T00:00:00Z');
+    const makeSeries = (start: number, step: number): Candle[] => {
+      const out: Candle[] = [];
+      let p = start;
+      for (let i = 0; i < 120; i++) {
+        const open = p;
+        const close = Number((p + step + Math.sin(i / 4) * 0.4).toFixed(2));
+        out.push({
+          date: new Date(startMs + i * 86_400_000),
+          open,
+          high: Math.max(open, close) + 0.5,
+          low: Math.min(open, close) - 0.5,
+          close,
+          volume: 1_000_000 + (i % 5) * 150_000,
+        });
+        p = close;
+      }
+      return out;
+    };
+
+    const map = new Map<string, Candle[]>([
+      ['COMI', makeSeries(50, 0.25)],
+      ['ABUK', makeSeries(40, 0.1)],
+      ['TMGH', makeSeries(30, -0.05)],
+    ]);
+    const { benchmarkCandles, breadthByDate, sectorContextsByDate } = buildCompositeBenchmark(map);
+    assert.ok(sectorContextsByDate.size >= 100, `Expected >= 100 sectorContext days, got ${sectorContextsByDate.size}`);
+    const firstDay = Array.from(sectorContextsByDate.values())[0];
+    assert.ok(firstDay['Banks'] && firstDay['Fertilizers'] && firstDay['Real Estate']);
+
+    const weeklyRep = runBacktestOnCandles(sampleStock, map.get('COMI')!, {
+      warmupBars: 60,
+      mode: 'WEEKLY',
+      benchmarkCandles,
+      breadthByDate,
+      sectorContextsByDate,
+    });
+    assert.ok(weeklyRep.barsEvaluated >= 50);
+    assert.ok(Number.isFinite(weeklyRep.totalReturnPercent));
+  });
+
   if (prevVercel === undefined) delete process.env.VERCEL;
   else process.env.VERCEL = prevVercel;
 
-  console.log(`\n🎉 All ${passed}/28 Signal Engine unit tests passed!`);
+  console.log(`\n🎉 All ${passed}/34 Signal Engine unit tests passed!`);
 }
 
 runTests().catch((err) => {

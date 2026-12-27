@@ -100,12 +100,12 @@ import { StockAnalysisResult, SignalType } from '../../core/models/stock.model';
           <div *ngFor="let stock of apiService.topBuys()"
                (click)="selectStock(stock)"
                class="glass-card p-5 rounded-2xl hover:border-emeraldAccent/50 transition-all cursor-pointer group space-y-3">
-            <div class="flex items-center justify-between">
+            <div class="flex items-center justify-between gap-2">
               <span class="font-black text-white text-base group-hover:text-emeraldAccent transition-colors">
                 {{ stock.quote.symbol }}
               </span>
-              <span class="bg-emerald-500/20 text-emerald-300 text-xs font-bold px-2.5 py-0.5 rounded-full border border-emerald-500/30">
-                🚀 شراء قوي
+              <span [class]="getIntradaySignalBadgeClass(stock.signalType)" class="text-[11px] font-bold px-2.5 py-0.5 rounded-full border">
+                {{ getIntradaySignalLabel(stock.signalType) }}
               </span>
             </div>
 
@@ -113,13 +113,57 @@ import { StockAnalysisResult, SignalType } from '../../core/models/stock.model';
               <h4 class="text-xs text-gray-300 font-semibold truncate">{{ stock.quote.nameAr }}</h4>
               <div class="flex items-baseline justify-between mt-2">
                 <span class="text-xl font-black text-white">{{ stock.quote.currentPrice }} <small class="text-xs font-normal">ج.م</small></span>
-                <span class="text-xs font-bold text-emeraldAccent">+{{ stock.fairValueUpsidePercent }}%</span>
+                <span class="text-xs font-bold text-emeraldAccent">{{ stock.signalScore > 0 ? '+' : '' }}{{ stock.signalScore }}/100</span>
               </div>
             </div>
 
             <div class="pt-2 border-t border-darkBorder/60 flex items-center justify-between text-xs text-gray-400">
               <span>القيمة العادلة: <strong class="text-emeraldAccent">{{ stock.fairValue }} ج.م</strong></span>
               <i class="pi pi-chevron-left group-hover:-translate-x-1 transition-transform"></i>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 📅 Top Weekly Swing Opportunities (1 - 4 Weeks) -->
+      <div class="space-y-4">
+        <div class="flex items-center justify-between">
+          <h3 class="text-lg font-black text-white flex items-center gap-2">
+            <span class="w-3 h-3 rounded-full bg-cyan-400"></span>
+            📅 أفضل فرص التداول الأسبوعي (1 - 4 أسابيع)
+          </h3>
+          <a routerLink="/strategies" class="text-xs font-bold text-cyan-400 hover:underline">عرض الكل ←</a>
+        </div>
+
+        <div *ngIf="apiService.topWeeklyBuys().length === 0" class="glass-card p-6 rounded-2xl text-center text-xs text-gray-400">
+          لا توجد فرص شراء أسبوعية مؤكدة حالياً — انتظر تحسن الزخم والسيولة الأسبوعية.
+        </div>
+
+        <div *ngIf="apiService.topWeeklyBuys().length > 0" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div *ngFor="let stock of apiService.topWeeklyBuys()"
+               (click)="selectStock(stock)"
+               class="glass-card p-5 rounded-2xl hover:border-cyan-400/50 transition-all cursor-pointer group space-y-3 border-l-4 border-l-cyan-400">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-black text-white text-base group-hover:text-cyan-400 transition-colors">
+                {{ stock.quote.symbol }}
+              </span>
+              <span [class]="getIntradaySignalBadgeClass(stock.weeklyRec!.signal)" class="text-[11px] font-bold px-2.5 py-0.5 rounded-full border">
+                {{ getIntradaySignalLabel(stock.weeklyRec!.signal) }}
+              </span>
+            </div>
+
+            <div>
+              <h4 class="text-xs text-gray-300 font-semibold truncate">{{ stock.quote.nameAr }}</h4>
+              <div class="flex items-baseline justify-between mt-2">
+                <span class="text-xl font-black text-white">{{ stock.quote.currentPrice }} <small class="text-xs font-normal">ج.م</small></span>
+                <span class="text-xs font-bold text-cyan-400">{{ stock.weeklyRec!.score > 0 ? '+' : '' }}{{ stock.weeklyRec!.score }}/100</span>
+              </div>
+            </div>
+
+            <div class="pt-2 border-t border-darkBorder/60 grid grid-cols-3 gap-1 text-[10px] text-gray-400 text-center">
+              <div><span class="block">هدف 1</span><strong class="text-emeraldAccent text-xs">{{ stock.weeklyRec!.target1 }}</strong></div>
+              <div><span class="block">وقف</span><strong class="text-roseAccent text-xs">{{ stock.weeklyRec!.stopLoss }}</strong></div>
+              <div><span class="block">R:R</span><strong class="text-cyan-300 text-xs">1:{{ stock.weeklyRec!.riskRewardRatio }}</strong></div>
             </div>
           </div>
         </div>

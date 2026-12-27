@@ -6,7 +6,7 @@ import { GoldService } from '../services/goldService';
 import { ShariaService } from '../services/shariaService';
 import { ExportService } from '../services/exportService';
 import { GoogleSheetsService } from '../services/googleSheetsService';
-import { formatSignalCard, formatWatchlistStatus } from './templates';
+import { formatSignalCard, formatWatchlistStatus, formatWeeklyOpportunities } from './templates';
 import { logger } from '../services/logger';
 import { IntradayTrackerService } from '../services/intradayTracker';
 
@@ -53,6 +53,7 @@ export function setupCommands(
 • <code>/gold</code> - ⚜️ أسعار الذهب اللحظية في مصر (عيار 24، 21، 18 والجنيه الذهب) وعالمياً.
 • <code>/signals TICKER</code> - تحليل فني شامل وتفصيلي لأي سهم (مثال: <code>/signals ABUK</code> أو <code>/signals MPCI</code>).
 • <code>/trades</code> - 🎯 عرض توصيات المضاربة اللحظية المفتوحة والنشطة حالياً.
+• <code>/weekly</code> - 📅 أفضل فرص التداول الأسبوعي (1 - 4 أسابيع) مرتبة حسب القوة والسيولة.
 • <code>/performance</code> - 📈 تقرير أداء وإحصائيات توصيات المضاربة اللحظية المغلقة.
 • <code>/add TICKER</code> - إضافة سهم جديد لقائمة المتابعة الحلال.
 • <code>/remove TICKER</code> - حذف سهم من قائمة المتابعة.
@@ -244,6 +245,38 @@ export function setupCommands(
       msg += `⏰ وقت التوصية: <i>${entryDate}</i>\n\n`;
     }
     ctx.replyWithHTML(msg);
+  });
+
+  // 9B. /weekly - Top 1-4 week swing opportunities
+  bot.command('weekly', async (ctx: Context) => {
+    ctx.reply('📅 جاري فحص أفضل فرص التداول الأسبوعي (1 - 4 أسابيع)...');
+    try {
+      const { regime, benchmarkContext } = await dataFetcher.detectMarketRegime();
+      const watchlist = stateManager.getWatchlist();
+      const batchResults = await dataFetcher.getBatchQuoteAndIndicators(watchlist);
+      if (batchResults.length === 0) {
+        return ctx.reply('⚠️ تعذر جلب بيانات الأسهم حالياً.');
+      }
+
+      const analyses = batchResults
+        .map((r) =>
+          signalDetector.analyzeStockWithIndicators(
+            r.stock,
+            r.quote,
+            r.indicators,
+            r.automatedFairValue,
+            r.fairValueConfidence,
+            regime,
+            benchmarkContext
+          )
+        )
+        .filter((a) => shariaService.getShariaInfo(a.quote.symbol).tier !== 'NON_COMPLIANT');
+
+      ctx.replyWithHTML(formatWeeklyOpportunities(analyses));
+    } catch (error) {
+      logger.error(`Error handling /weekly: ${error}`);
+      ctx.reply('❌ حدث خطأ أثناء تحليل فرص التداول الأسبوعي.');
+    }
   });
 
   // 10. /performance - Show statistics for closed trades

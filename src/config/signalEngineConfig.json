@@ -15,7 +15,13 @@
     "lateEntryCutoffHour": 13,
     "lateEntryCutoffMinute": 45,
     "riskOffBuyCutoff": 1.5,
-    "riskOffStrongBuyCutoff": 2.5
+    "riskOffStrongBuyCutoff": 2.5,
+    "openingCooldownMinutes": 15,
+    "orbWindowMinutes": 30,
+    "maxConcurrentOpenTrades": 4,
+    "maxOpenTradesPerSector": 2,
+    "dailyMaxLossPercent": -2.5,
+    "breakevenBufferPercent": 0.3
   },
   "weekly": {
     "weights": {

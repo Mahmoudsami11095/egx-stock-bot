@@ -283,6 +283,11 @@ export interface IntradayTrade {
   status: 'OPEN' | 'CLOSED_TARGET_HIT' | 'CLOSED_STOP_LOSS_HIT' | 'CLOSED_EOD';
   closePrice?: number;
   pnlPercentage?: number;
+  sectorKey?: string;
+  initialStopLossPrice?: number;
+  tp1Hit?: boolean;
+  tp1HitTime?: string;
+  tp1HitPrice?: number;
 }
 
 export interface SourceFairValueData {

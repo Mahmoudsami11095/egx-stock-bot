@@ -13,7 +13,9 @@ import { StockAnalysisResult } from '../types/stock';
 import { IntradayTrackerService } from '../services/intradayTracker';
 import { EgxOfficialHarvesterService } from '../services/egxOfficialHarvester';
 import { StockasticHarvesterService } from '../services/stockasticHarvester';
+import { EgxLiveScraperService } from '../services/egxLiveScraperService';
 import { isEgxMarketOpen } from '../services/signals/egxCalendar';
+import { harvestCatalystsFromRss, harvestMarketInvestorFlows } from '../services/signals/marketDataHarvester';
 
 export class CronSchedulerService {
   private goldService = new GoldService();
@@ -28,7 +30,8 @@ export class CronSchedulerService {
     private dataFetcher: DataFetcherService,
     private signalDetector: SignalDetectorService,
     private telegramBot: TelegramBotService,
-    private intradayTracker: IntradayTrackerService
+    private intradayTracker: IntradayTrackerService,
+    private egxLiveScraper?: EgxLiveScraperService
   ) {}
 
   public startSchedule(): void {
@@ -85,12 +88,32 @@ export class CronSchedulerService {
       },
       { timezone: 'Africa/Cairo' }
     );
+
+    // 7. Daily Post-Close Catalysts & Investor Flows Harvester (Sun-Thu at 16:00 Africa/Cairo)
+    logger.info(`📰 Scheduling Daily Catalyst & Investor Flow Harvester ('0 16 * * 0-4' Africa/Cairo)...`);
+    cron.schedule(
+      '0 16 * * 0-4',
+      async () => {
+        try {
+          const watchlist = this.stateManager.getWatchlist();
+          await harvestCatalystsFromRss(watchlist);
+          await harvestMarketInvestorFlows();
+        } catch (err) {
+          logger.error(`Error during daily catalyst/flow harvest: ${err}`);
+        }
+      },
+      { timezone: 'Africa/Cairo' }
+    );
   }
 
   public async sendDailySheetReport(): Promise<void> {
     logger.info('📊 Generating Daily Market Close Excel/CSV Sheet Report...');
     try {
-      const { regime, benchmarkContext } = await this.dataFetcher.detectMarketRegime();
+      const { regime, benchmarkContext: rawBenchCtx } = await this.dataFetcher.detectMarketRegime();
+      const benchmarkContext = {
+        ...rawBenchCtx,
+        openingRanges: this.egxLiveScraper?.getOpeningRangesMap(),
+      };
       const watchlist = this.stateManager.getWatchlist();
       const batchResults = await this.dataFetcher.getBatchQuoteAndIndicators(watchlist);
       const analyses = batchResults.map((r) =>
@@ -165,7 +188,11 @@ export class CronSchedulerService {
     }
 
     try {
-      const { regime, benchmarkContext } = await this.dataFetcher.detectMarketRegime();
+      const { regime, benchmarkContext: rawBenchCtx } = await this.dataFetcher.detectMarketRegime();
+      const benchmarkContext = {
+        ...rawBenchCtx,
+        openingRanges: this.egxLiveScraper?.getOpeningRangesMap(),
+      };
       const watchlist = this.stateManager.getWatchlist();
       const batchResults = await this.dataFetcher.getBatchQuoteAndIndicators(watchlist);
       const analyses: StockAnalysisResult[] = [];
