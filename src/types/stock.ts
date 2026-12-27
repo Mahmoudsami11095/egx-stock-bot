@@ -117,6 +117,7 @@ export interface BenchmarkContext {
   };
   usdEgpRate?: number;
   sectors?: Record<string, SectorContext>;
+  stockSectors?: Record<string, string>;
   marketBreadthAbove50Percent?: number;
   investorFlows?: InvestorFlowData;
   openingRanges?: Record<string, { high: number; low: number }>;

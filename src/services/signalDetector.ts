@@ -109,7 +109,9 @@ export class SignalDetectorService {
     const usdEgpRate = benchmarkContext?.usdEgpRate ?? 49.5;
 
     // ─── 1. 6-PILLAR MULTI-FACTOR SCORING (-100 to +100) ────────────────────
-    const canonicalSectorKey = resolveCanonicalSector(stock.symbol, stock.nameAr, stock.nameEn, stock.sector);
+    const canonicalSectorKey =
+      benchmarkContext?.stockSectors?.[stock.symbol.toUpperCase()] ||
+      resolveCanonicalSector(stock.symbol, stock.nameAr, stock.nameEn, stock.sector);
     const sectorContext = benchmarkContext?.sectors?.[canonicalSectorKey];
     const marketBreadthPercent = benchmarkContext?.marketBreadthAbove50Percent;
     const catalystStatus = evaluateCatalystStatus(stock.symbol);

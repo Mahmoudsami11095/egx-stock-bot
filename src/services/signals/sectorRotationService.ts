@@ -91,6 +91,67 @@ export const CANONICAL_STOCK_SECTORS: Record<string, string> = {
   ISPH: 'Pharmaceuticals',
   MPCI: 'Pharmaceuticals',
   CLHO: 'Healthcare',
+  // Building Materials & Cement
+  SVCE: 'Building Materials',
+  CERA: 'Building Materials',
+  LCSW: 'Building Materials',
+  PRCL: 'Building Materials',
+  MISR: 'Building Materials',
+  ALUM: 'Building Materials',
+  RUBX: 'Building Materials',
+  // Construction & Engineering
+  NCCW: 'Construction',
+  IEEC: 'Construction',
+  INEG: 'Construction',
+  // Pharmaceuticals & Healthcare
+  AXPH: 'Pharmaceuticals',
+  CPCI: 'Pharmaceuticals',
+  NIPH: 'Pharmaceuticals',
+  BIOC: 'Pharmaceuticals',
+  MCRO: 'Pharmaceuticals',
+  AMES: 'Healthcare',
+  PHGC: 'Healthcare',
+  SPMD: 'Healthcare',
+  // Food, Beverage, Poultry, Oils & Agro
+  AIFI: 'Food & Beverage',
+  AJWA: 'Food & Beverage',
+  INFI: 'Food & Beverage',
+  POUL: 'Food & Beverage',
+  EPCO: 'Food & Beverage',
+  ISMA: 'Food & Beverage',
+  MPCO: 'Food & Beverage',
+  ZEOT: 'Food & Beverage',
+  MOSC: 'Food & Beverage',
+  COSG: 'Food & Beverage',
+  ELNA: 'Food & Beverage',
+  IFAP: 'Food & Beverage',
+  NEDA: 'Food & Beverage',
+  GGRN: 'Food & Beverage',
+  KRDI: 'Food & Beverage',
+  // Fertilizers
+  EFIC: 'Fertilizers',
+  SMFR: 'Fertilizers',
+  // Consumer Services & Education
+  CAED: 'Consumer Services',
+  MOED: 'Consumer Services',
+  TALM: 'Consumer Services',
+  FTNS: 'Consumer Services',
+  // Consumer Goods, Distribution & Packaging
+  MTIE: 'Consumer Goods',
+  NAPR: 'Consumer Goods',
+  EPPK: 'Consumer Goods',
+  BIGP: 'Consumer Goods',
+  GMCI: 'Consumer Goods',
+  // Textiles
+  GTWL: 'Textiles & Consumer Goods',
+  // Technology & FinTech
+  EFIH: 'Technology & FinTech',
+  DGTZ: 'Technology & FinTech',
+  VERT: 'Technology & FinTech',
+  // Oil & Gas
+  NDRL: 'Oil & Gas',
+  // Non-Banking Financial Services
+  GTEX: 'Non-Banking Financial Services',
 };
 
 export const SECTOR_ARABIC_NAMES: Record<string, string> = {
@@ -119,6 +180,14 @@ export const SECTOR_ARABIC_NAMES: Record<string, string> = {
   Utilities: 'المرافق العامة',
   General: 'استثمارات عامة وقابضة',
 };
+
+function normalizeArabic(s: string): string {
+  return s
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/[\u064B-\u065F]/g, '');
+}
 
 export function resolveCanonicalSector(
   sym?: string,
@@ -193,27 +262,52 @@ export function resolveCanonicalSector(
     return 'Textiles & Consumer Goods';
   }
 
-  const text = `${upper} ${nameEn || ''} ${nameAr || ''}`.toLowerCase();
-  if (/إسكان|تعمير|عقارات|عقاري|تطوير عمراني|تنمية عمرانية|أراضي|real estate|housing|development|properties/i.test(text)) {
+  const text = normalizeArabic(`${upper} ${nameEn || ''} ${nameAr || ''}`.toLowerCase());
+  if (/اسكان|تعمير|عقارات|عقاري|تطوير عمراني|تنميه عمرانيه|اراضي|real estate|housing|development|properties/i.test(text)) {
     return 'Real Estate';
   }
   if (/بنك|مصرف|مصرفي|bank/i.test(text)) return 'Banks';
-  if (/تأمين|insurance/i.test(text)) return 'Insurance';
-  if (/أوراق مالية|سمسرة|تأجير تمويلي|holding|invest|capital|leasing|securities/i.test(text)) {
+  if (/تامين|insurance/i.test(text)) return 'Insurance';
+  if (/اوراق ماليه|سمسره|تاجير تمويلي|holding|invest|capital|leasing|securities/i.test(text)) {
     return 'Non-Banking Financial Services';
   }
-  if (/أدوية|فارما|صيدل|pharma|medical|health/i.test(text)) return 'Pharmaceuticals';
-  if (/مطاحن|أغذية|مشروبات|ألبان|سكر|food|beverage|mills|sugar|dairy/i.test(text)) return 'Food & Beverage';
-  if (/أسمدة|fertilizer/i.test(text)) return 'Fertilizers';
+  if (/ادويه|فارما|صيدل|مستحضرات طبيه|pharma/i.test(text)) return 'Pharmaceuticals';
+  if (/طبيه|مستشفي|ميديكال|هيلثكير|medical|health|hospital/i.test(text)) return 'Healthcare';
+  if (/مطاحن|اغذيه|غذائيه|مشروبات|البان|سكر|دواجن|زيوت|زراعي|محاصيل|food|beverage|mills|sugar|dairy|poultry/i.test(text)) return 'Food & Beverage';
+  if (/اسمده|سماد|fertilizer/i.test(text)) return 'Fertilizers';
   if (/بتروكيماويات|كيماويات|chemical|petro/i.test(text)) return 'Petrochemicals & Fertilizers';
-  if (/أسمنت|حديد|صلب|ألومنيوم|cement|ceramic|steel|aluminum/i.test(text)) return 'Building Materials';
-  if (/مقاولات|إنشاءات|construction|contracting/i.test(text)) return 'Construction';
+  if (/اسمنت|حديد|صلب|الومنيوم|سيراميك|خزف|صيني|جرانيت|رخام|بلاستيك|اكريلك|cement|ceramic|steel|aluminum|marble|granite/i.test(text)) return 'Building Materials';
+  if (/مقاولات|انشاءات|اعمال مدنيه|هندسيه|construction|contracting/i.test(text)) return 'Construction';
+  if (/تعليم|تعليميه|انديه صحيه|education|fitness/i.test(text)) return 'Consumer Services';
   if (/اتصالات|telecom|communication/i.test(text)) return 'Telecommunications';
-  if (/تكنولوجيا|مدفوعات|برمجيات|fintech|software|tech/i.test(text)) return 'Technology & FinTech';
-  if (/بترول|غاز|تكرير|oil|gas|petroleum/i.test(text)) return 'Oil & Gas';
-  if (/ملاحة|شحن|نقل|shipping|transport|maritime|port/i.test(text)) return 'Shipping & Transportation';
-  if (/سياحة|فنادق|tourism|hotels|resort/i.test(text)) return 'Tourism & Leisure';
-  if (/غزل|نسيج|ملابس|سجاد|textile|weavers|apparel/i.test(text)) return 'Textiles & Consumer Goods';
+  if (/تكنولوجيا|مدفوعات|برمجيات|تقنيه|فاينانس|ديجيتايز|fintech|software|tech/i.test(text)) return 'Technology & FinTech';
+  if (/بترول|غاز|تكرير|حفر|oil|gas|petroleum|drilling/i.test(text)) return 'Oil & Gas';
+  if (/ملاحه|شحن|نقل|shipping|transport|maritime|port/i.test(text)) return 'Shipping & Transportation';
+  if (/سياحه|فنادق|tourism|hotels|resort/i.test(text)) return 'Tourism & Leisure';
+  if (/غزل|نسيج|ملابس|سجاد|اصواف|textile|weavers|apparel/i.test(text)) return 'Textiles & Consumer Goods';
+  if (/طباعه|تغليف|printing|packaging/i.test(text)) return 'Consumer Goods';
+
+  const TV_SECTOR_MAP: Record<string, string> = {
+    'Health Services': 'Healthcare',
+    'Health Technology': 'Pharmaceuticals',
+    'Technology Services': 'Technology & FinTech',
+    'Electronic Technology': 'Technology & FinTech',
+    'Distribution Services': 'Consumer Goods',
+    'Retail Trade': 'Consumer Goods',
+    'Consumer Non-Durables': 'Consumer Goods',
+    'Consumer Durables': 'Consumer Goods',
+    'Commercial Services': 'Consumer Services',
+    'Non-Energy Minerals': 'Building Materials',
+    'Industrial Services': 'Construction',
+    'Process Industries': 'Basic Resources',
+    'Producer Manufacturing': 'Industrial Cables & Energy',
+    'Energy Minerals': 'Oil & Gas',
+    Transportation: 'Shipping & Transportation',
+    Communications: 'Telecommunications',
+  };
+  if (rawSector && TV_SECTOR_MAP[rawSector]) {
+    return TV_SECTOR_MAP[rawSector];
+  }
 
   if (rawSector && rawSector !== 'Finance' && rawSector !== 'General' && rawSector !== 'Halal EGX') {
     return rawSector;
@@ -223,6 +317,7 @@ export function resolveCanonicalSector(
 
 export interface SectorRotationSnapshot {
   sectors: Record<string, SectorContext>;
+  stockSectors: Record<string, string>;
   marketBreadthAbove50Percent?: number;
   timestamp: number;
 }
@@ -321,10 +416,11 @@ export async function fetchSectorRotationSnapshot(): Promise<SectorRotationSnaps
 
   const rows = await fetchAllEgxStocksForRotation();
   if (rows.length === 0) {
-    return cachedSnapshot || { sectors: {}, timestamp: now };
+    return cachedSnapshot || { sectors: {}, stockSectors: {}, timestamp: now };
   }
 
   const groups = new Map<string, RawSectorStock[]>();
+  const stockSectors: Record<string, string> = {};
   let totalMarketTurnover = 0;
   let marketWithMa50 = 0;
   let marketAboveMa50 = 0;
@@ -353,6 +449,7 @@ export async function fetchSectorRotationSnapshot(): Promise<SectorRotationSnaps
     if (!isFiniteNum(close) || close <= 0) continue;
 
     const sectorKey = resolveCanonicalSector(sym, undefined, desc || name, rawSector, rawIndustry);
+    stockSectors[sym] = sectorKey;
     const vol = isFiniteNum(volume) ? volume : 0;
     const avgVol = isFiniteNum(avgVol10d) && avgVol10d > 0 ? avgVol10d : vol;
     const turnover = isFiniteNum(valueTraded) ? valueTraded : vol * close;
@@ -544,6 +641,7 @@ export async function fetchSectorRotationSnapshot(): Promise<SectorRotationSnaps
 
   cachedSnapshot = {
     sectors,
+    stockSectors,
     marketBreadthAbove50Percent,
     timestamp: now,
   };

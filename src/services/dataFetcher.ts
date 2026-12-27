@@ -350,7 +350,7 @@ export class DataFetcherService {
    */
   async detectMarketRegime(): Promise<{ regime: MarketRegime; usdEgp: number; benchmarkContext: BenchmarkContext }> {
     const usdEgpPromise = this.fetchUsdEgp().catch(() => cachedUsdEgp || 49.5);
-    const sectorPromise = fetchSectorRotationSnapshot().catch(() => ({ sectors: {}, marketBreadthAbove50Percent: undefined, timestamp: Date.now() }));
+    const sectorPromise = fetchSectorRotationSnapshot().catch(() => ({ sectors: {}, stockSectors: {}, marketBreadthAbove50Percent: undefined, timestamp: Date.now() }));
 
     const regimePromise = new Promise<MarketRegime>((resolve) => {
       const postData = JSON.stringify({
@@ -451,6 +451,10 @@ export class DataFetcherService {
       usdEgpRate: usdEgp,
       investorFlows: loadInvestorFlows(),
       sectors: Object.keys(sectorSnapshot.sectors || {}).length > 0 ? sectorSnapshot.sectors : cachedBenchmarkContext.sectors,
+      stockSectors:
+        Object.keys(sectorSnapshot.stockSectors || {}).length > 0
+          ? sectorSnapshot.stockSectors
+          : cachedBenchmarkContext.stockSectors,
       marketBreadthAbove50Percent:
         sectorSnapshot.marketBreadthAbove50Percent !== undefined
           ? sectorSnapshot.marketBreadthAbove50Percent

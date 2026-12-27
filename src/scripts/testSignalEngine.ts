@@ -1406,10 +1406,56 @@ async function runTests(): Promise<void> {
     assert.strictEqual(closed[0].status, 'CLOSED_TARGET_HIT', 'Carryover trade must close as CLOSED_TARGET_HIT on TP');
   });
 
+  // 39. Canonical sector mapping for 50 EGX stocks + Arabic normalization + benchmarkContext.stockSectors parity
+  await test('39. Canonical sector mapping covers SVCE and unmapped EGX stocks with Arabic normalization and stockSectors parity', () => {
+    assert.strictEqual(resolveCanonicalSector('SVCE'), 'Building Materials');
+    assert.strictEqual(resolveCanonicalSector('UNKNOWN_CEMENT', 'شركة جنوب الوادي للاسمنت'), 'Building Materials');
+    assert.strictEqual(resolveCanonicalSector('ALUM'), 'Building Materials');
+    assert.strictEqual(resolveCanonicalSector('CERA'), 'Building Materials');
+    assert.strictEqual(resolveCanonicalSector('LCSW'), 'Building Materials');
+    assert.strictEqual(resolveCanonicalSector('CPCI'), 'Pharmaceuticals');
+    assert.strictEqual(resolveCanonicalSector('POUL'), 'Food & Beverage');
+    assert.strictEqual(resolveCanonicalSector('EFIH'), 'Technology & FinTech');
+    assert.strictEqual(resolveCanonicalSector('TALM'), 'Consumer Services');
+    assert.strictEqual(resolveCanonicalSector('NDRL'), 'Oil & Gas');
+    assert.strictEqual(resolveCanonicalSector('EFIC'), 'Fertilizers');
+    assert.strictEqual(resolveCanonicalSector('SMFR'), 'Fertilizers');
+
+    const detector = new SignalDetectorService();
+    const bmSector = {
+      sectorKey: 'Building Materials',
+      nameAr: 'مواد البناء والأسمنت',
+      rotationPhase: 'DISTRIBUTION' as const,
+      rotationScore: 20,
+      breadthAboveEma50Percent: 13,
+      liquiditySharePercent: 10.04,
+      avgVolumeSurge: 1.14,
+      inflowRank: 3,
+      totalSectors: 20,
+      totalTurnoverEgp: 446_000_000,
+      turnoverRatio: 1.58,
+      directionalFlowRatio: 0.12,
+    };
+    const res = detector.analyzeStockWithIndicators(
+      { symbol: 'SVCE', nameEn: 'SVCE', nameAr: 'جنوب الوادي للاسمنت', sector: 'General' } as any,
+      makeQuote({ symbol: 'SVCE', currentPrice: 8.77, avgVolume: 4_000_000 }),
+      makeIndicators({}),
+      10,
+      'MEDIUM',
+      'NEUTRAL',
+      {
+        sectors: { 'Building Materials': bmSector },
+        stockSectors: { SVCE: 'Building Materials' },
+      }
+    );
+    assert.strictEqual(res.sectorContext?.sectorKey, 'Building Materials', 'SVCE must resolve to Building Materials via stockSectors');
+    assert.strictEqual(res.sectorContext?.inflowRank, 3, 'SVCE must receive Building Materials inflowRank');
+  });
+
   if (prevVercel === undefined) delete process.env.VERCEL;
   else process.env.VERCEL = prevVercel;
 
-  console.log(`\n🎉 All ${passed}/38 Signal Engine unit tests passed!`);
+  console.log(`\n🎉 All ${passed}/39 Signal Engine unit tests passed!`);
 }
 
 runTests().catch((err) => {
