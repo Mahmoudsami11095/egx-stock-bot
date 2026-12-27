@@ -32,7 +32,8 @@
     "maxOpenTradesPerSector": 2,
     "dailyMaxLossPercent": -2.5,
     "breakevenBufferPercent": 0.3,
-    "banSameDayReentryAfterStop": true
+    "banSameDayReentryAfterStop": true,
+    "autoCloseAtSessionEnd": false
   },
   "weekly": {
     "weights": {

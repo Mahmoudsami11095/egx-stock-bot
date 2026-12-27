@@ -1349,10 +1349,67 @@ async function runTests(): Promise<void> {
     assert.deepStrictEqual(openSyms, ['COMI'], 'AMER must be banned for the rest of the day after SL hit; COMI allowed');
   });
 
+  // 38. Session-end EOD auto-close disabled: open trades carry over until TP/SL
+  await test('38. IntradayTracker keeps open trades across session end and next day when autoCloseAtSessionEnd is false', async () => {
+    const tmpFile = path.join(os.tmpdir(), `egx_test_no_eod_${Date.now()}.json`);
+    fs.writeFileSync(
+      tmpFile,
+      JSON.stringify([
+        {
+          id: 'SVCE_1',
+          symbol: 'SVCE',
+          recommendationType: 'BUY',
+          entryPrice: 8.8,
+          targetPrice: 9.05,
+          stopLossPrice: 8.63,
+          initialStopLossPrice: 8.63,
+          entryTime: '2026-12-27T11:15:00Z',
+          status: 'OPEN',
+        },
+      ]),
+      'utf-8'
+    );
+    const tracker = new IntradayTrackerService(tmpFile);
+    const noopBot: any = { broadcastRawMessage: async () => {} };
+    const mk = (price: number): any => ({
+      quote: makeQuote({ symbol: 'SVCE', currentPrice: price, avgVolume: 1_000_000 }),
+      intradaySignal: 'NEUTRAL',
+      activeVetoes: [],
+      positionSizePercent: 5,
+    });
+
+    // After session close on same day (15:00 Cairo)
+    const afterClose = new Date('2026-12-27T13:00:00Z');
+    await tracker.trackAndCheck([mk(8.78)], noopBot, afterClose);
+    assert.strictEqual(tracker.getOpenTrades().length, 1, 'Trade must remain OPEN after session close');
+    assert.strictEqual(tracker.getClosedTrades().length, 0, 'No trade should close at session end');
+
+    // Direct closeEndOfDayTrades call without force must be a no-op
+    const priceMap = new Map([['SVCE', { price: 8.78, nameAr: 'SVCE' }]]);
+    const eodClosed = await tracker.closeEndOfDayTrades(priceMap, noopBot, afterClose);
+    assert.strictEqual(eodClosed, 0, 'closeEndOfDayTrades must return 0 when disabled');
+    assert.strictEqual(tracker.getOpenTrades().length, 1, 'Trade must still be OPEN after direct EOD call');
+
+    // Next trading day (2026-12-28 10:30 Cairo) — prior-day trade must stay OPEN
+    const nextDay = new Date('2026-12-28T08:30:00Z');
+    await tracker.trackAndCheck([mk(8.9)], noopBot, nextDay);
+    assert.strictEqual(tracker.getOpenTrades().length, 1, 'Prior-day trade must carry over OPEN into next session');
+    assert.strictEqual(tracker.getClosedTrades().length, 0, 'Prior-day trade must not auto-close on next session');
+
+    // Target hit next day closes trade cleanly as CLOSED_TARGET_HIT
+    const nextDayTp = new Date('2026-12-28T08:35:00Z');
+    await tracker.trackAndCheck([mk(9.1)], noopBot, nextDayTp);
+    const closed = tracker.getClosedTrades();
+    fs.unlinkSync(tmpFile);
+    assert.strictEqual(tracker.getOpenTrades().length, 0, 'Trade must close once TP is hit');
+    assert.strictEqual(closed.length, 1, 'Exactly one closed trade expected');
+    assert.strictEqual(closed[0].status, 'CLOSED_TARGET_HIT', 'Carryover trade must close as CLOSED_TARGET_HIT on TP');
+  });
+
   if (prevVercel === undefined) delete process.env.VERCEL;
   else process.env.VERCEL = prevVercel;
 
-  console.log(`\n🎉 All ${passed}/37 Signal Engine unit tests passed!`);
+  console.log(`\n🎉 All ${passed}/38 Signal Engine unit tests passed!`);
 }
 
 runTests().catch((err) => {

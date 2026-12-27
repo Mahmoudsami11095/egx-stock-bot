@@ -184,6 +184,7 @@ e:\Stocks\
   - `Weekly Swing Mode (1-4 Weeks)`: IS `T=202 | Win=47.5% | PF=1.29 | Exp=+1.08% | DD=21.8%` | OOS `T=85 | Win=44.7% | PF=0.89 | Exp=-0.47% | DD=16.4%`
   - **2Y 7-Pillar Ablation (`Δ` when weight = 0):** `trendStructure (+5.15% / +0.08 PF)`, `volumeLiquidity (+3.38% / +0.04 PF)`, `sectorLiquidity (+1.89% / +0.03 PF)`, `fundamentalValuation (+0.64%)`, `sectorRelativeStrength (+0.33%)`, `momentumTiming (+0.31%)`, `macroContext (-0.78%)`.
   - **Intraday Accuracy Overhaul (2026-12-27):** Following live session audit (`22.9%` WR / `0.52` PF across 83 trades), raised intraday `buyCutoff: 2.0`, `strongBuyCutoff: 2.5`, `riskOffBuyCutoff: 2.5`; added `minIntradayRvol: 1.3`, `minHigherTimeframeScore: 10`, anti-chase (`<= 2.0%` above VWAP, `<= 4.0%` daily change), penny/liquidity floor (`>= 2.00 EGP`, `ADV >= 2M EGP`), widened stop band (`1.5%–2.5%`), and banned same-day re-entry after `CLOSED_STOP_LOSS_HIT`.
+  - **Session-End Carryover Toggle (2026-12-27):** Added `intraday.autoCloseAtSessionEnd` (default `false`) in `signalEngineConfig.json`. When `false`, the 14:30/14:35 Cairo EOD auto-close and next-day stale carryover close are disabled so open intraday trades remain active until hitting TP or SL.
 - **Automated Unit Tests (`src/scripts/testSignalEngine.ts`):**
   1. Full 6-pillar bullish setup (`BUY`/`STRONG_BUY`, `HIGH` confidence, `R:R >= 2`, `TP1 < TP2 < TP3`).
   2. High-volume sell-off yields negative Volume/Liquidity score.

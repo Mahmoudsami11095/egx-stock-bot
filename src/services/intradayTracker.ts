@@ -111,8 +111,15 @@ export class IntradayTrackerService {
   public async closeEndOfDayTrades(
     latestPrices: Map<string, { price: number; nameAr?: string }>,
     telegramBot: TelegramBotService,
-    now: Date = new Date()
+    now: Date = new Date(),
+    force: boolean = false
   ): Promise<number> {
+    const autoCloseAtSessionEnd: boolean =
+      (signalEngineConfig as any).intraday?.autoCloseAtSessionEnd ?? false;
+    if (!force && !autoCloseAtSessionEnd) {
+      return 0;
+    }
+
     const todayStr = getCairoDateParts(now).dateStr;
     const afterClose = isEgxAfterClose(now);
     let closedCount = 0;
@@ -272,21 +279,25 @@ export class IntradayTrackerService {
     const minPriceEgp: number = intradayCfg.minPriceEgp ?? 2.0;
     const minAdvEgp: number = intradayCfg.minAdvEgp ?? 2_000_000;
     const banSameDayAfterStop: boolean = intradayCfg.banSameDayReentryAfterStop ?? true;
+    const autoCloseAtSessionEnd: boolean = intradayCfg.autoCloseAtSessionEnd ?? false;
 
-    // 1. Auto-close stale prior-day or EOD open trades first
-    const priceMap = new Map<string, { price: number; nameAr?: string }>();
-    for (const a of analyses) {
-      priceMap.set(a.quote.symbol.toUpperCase(), {
-        price: a.quote.currentPrice,
-        nameAr: a.quote.nameAr,
-      });
-    }
     const todayStr = getCairoDateParts(nowDate).dateStr;
-    const hasStaleOpen = this.getOpenTrades().some(
-      (t) => getCairoDateParts(new Date(t.entryTime)).dateStr < todayStr
-    );
-    if (isEgxAfterClose(nowDate) || hasStaleOpen) {
-      await this.closeEndOfDayTrades(priceMap, telegramBot, nowDate);
+
+    // 1. Auto-close stale prior-day or EOD open trades only when enabled in config
+    if (autoCloseAtSessionEnd) {
+      const priceMap = new Map<string, { price: number; nameAr?: string }>();
+      for (const a of analyses) {
+        priceMap.set(a.quote.symbol.toUpperCase(), {
+          price: a.quote.currentPrice,
+          nameAr: a.quote.nameAr,
+        });
+      }
+      const hasStaleOpen = this.getOpenTrades().some(
+        (t) => getCairoDateParts(new Date(t.entryTime)).dateStr < todayStr
+      );
+      if (isEgxAfterClose(nowDate) || hasStaleOpen) {
+        await this.closeEndOfDayTrades(priceMap, telegramBot, nowDate);
+      }
     }
 
     const todayRealizedPnl = this.getClosedTrades()

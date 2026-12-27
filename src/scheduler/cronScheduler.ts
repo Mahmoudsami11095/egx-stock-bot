@@ -16,6 +16,7 @@ import { StockasticHarvesterService } from '../services/stockasticHarvester';
 import { EgxLiveScraperService } from '../services/egxLiveScraperService';
 import { isEgxMarketOpen } from '../services/signals/egxCalendar';
 import { harvestCatalystsFromRss, harvestMarketInvestorFlows } from '../services/signals/marketDataHarvester';
+import signalEngineConfig from '../config/signalEngineConfig.json';
 
 export class CronSchedulerService {
   private goldService = new GoldService();
@@ -66,28 +67,32 @@ export class CronSchedulerService {
     });
 
     // 6. EOD Intraday Trade Auto-Close (Sun-Thu at 14:35 Africa/Cairo)
-    logger.info(`🏁 Scheduling EOD Intraday Auto-Close ('35 14 * * 0-4' Africa/Cairo)...`);
-    cron.schedule(
-      '35 14 * * 0-4',
-      async () => {
-        try {
-          if (this.intradayTracker.getOpenTrades().length === 0) return;
-          const watchlist = this.stateManager.getWatchlist();
-          const batchResults = await this.dataFetcher.getBatchQuoteAndIndicators(watchlist);
-          const priceMap = new Map<string, { price: number; nameAr?: string }>();
-          for (const r of batchResults) {
-            priceMap.set(r.stock.symbol.toUpperCase(), {
-              price: r.quote.currentPrice,
-              nameAr: r.quote.nameAr,
-            });
+    if ((signalEngineConfig as any).intraday?.autoCloseAtSessionEnd) {
+      logger.info(`🏁 Scheduling EOD Intraday Auto-Close ('35 14 * * 0-4' Africa/Cairo)...`);
+      cron.schedule(
+        '35 14 * * 0-4',
+        async () => {
+          try {
+            if (this.intradayTracker.getOpenTrades().length === 0) return;
+            const watchlist = this.stateManager.getWatchlist();
+            const batchResults = await this.dataFetcher.getBatchQuoteAndIndicators(watchlist);
+            const priceMap = new Map<string, { price: number; nameAr?: string }>();
+            for (const r of batchResults) {
+              priceMap.set(r.stock.symbol.toUpperCase(), {
+                price: r.quote.currentPrice,
+                nameAr: r.quote.nameAr,
+              });
+            }
+            await this.intradayTracker.closeEndOfDayTrades(priceMap, this.telegramBot);
+          } catch (err) {
+            logger.error(`Error during EOD intraday auto-close: ${err}`);
           }
-          await this.intradayTracker.closeEndOfDayTrades(priceMap, this.telegramBot);
-        } catch (err) {
-          logger.error(`Error during EOD intraday auto-close: ${err}`);
-        }
-      },
-      { timezone: 'Africa/Cairo' }
-    );
+        },
+        { timezone: 'Africa/Cairo' }
+      );
+    } else {
+      logger.info(`🏁 EOD Intraday Auto-Close disabled by config (open trades carry over until TP/SL).`);
+    }
 
     // 7. Daily Post-Close Catalysts & Investor Flows Harvester (Sun-Thu at 16:00 Africa/Cairo)
     logger.info(`📰 Scheduling Daily Catalyst & Investor Flow Harvester ('0 16 * * 0-4' Africa/Cairo)...`);
