@@ -3,7 +3,7 @@ import { CommonModule } from '@angular/common';
 import { RouterModule } from '@angular/router';
 import { StockApiService } from '../../core/services/stock-api.service';
 import { StockModalComponent } from '../../shared/components/stock-modal/stock-modal.component';
-import { StockAnalysisResult, SignalType } from '../../core/models/stock.model';
+import { StockAnalysisResult, SignalType, IntradayTrade, TradeStrategy } from '../../core/models/stock.model';
 
 @Component({
   selector: 'app-dashboard',
@@ -86,6 +86,45 @@ import { StockAnalysisResult, SignalType } from '../../core/models/stock.model';
         </div>
       </div>
 
+      <!-- Active Open Trades Strip (Auto-close at TP1 or SL) -->
+      <div *ngIf="apiService.openTrades().length > 0" class="space-y-4">
+        <div class="flex items-center justify-between flex-wrap gap-2">
+          <h3 class="text-lg font-black text-white flex items-center gap-2">
+            <span class="w-3 h-3 rounded-full bg-emerald-400 animate-pulse"></span>
+            💼 الصفقات المفتوحة حالياً ({{ apiService.openTrades().length }})
+            <span class="text-xs font-normal text-gray-400">— إغلاق تلقائي كامل عند TP1 أو SL</span>
+          </h3>
+          <div class="flex items-center gap-3 text-xs font-bold">
+            <a routerLink="/intraday" [queryParams]="{ tab: 'OPEN_TRADES' }" class="text-emeraldAccent hover:underline">إدارة المفتوحة ←</a>
+            <a routerLink="/intraday" [queryParams]="{ tab: 'CLOSED_TRADES' }" class="text-gray-300 hover:underline">الأرشيف ({{ apiService.closedTrades().length }}) ←</a>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div *ngFor="let trade of apiService.openTrades().slice(0, 8)"
+               (click)="selectStockBySymbol(trade.symbol)"
+               class="glass-card p-4 rounded-2xl hover:border-emeraldAccent/50 transition-all cursor-pointer space-y-2 border-l-4"
+               [ngClass]="getTradeStrategy(trade) === 'SWING' ? 'border-l-emeraldAccent' : (getTradeStrategy(trade) === 'WEEKLY' ? 'border-l-cyan-400' : 'border-l-orange-400')">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-black text-white text-sm">{{ trade.symbol }}</span>
+              <span [class]="getStrategyBadgeClass(getTradeStrategy(trade))" class="text-[10px] font-bold px-2 py-0.5 rounded-full border whitespace-nowrap">
+                {{ getStrategyShortLabel(getTradeStrategy(trade)) }}
+              </span>
+            </div>
+            <div class="flex items-baseline justify-between text-xs">
+              <span class="text-gray-400">دخول: <strong class="text-white">{{ trade.entryPrice }}</strong> · حالي: <strong class="text-white">{{ getLivePrice(trade.symbol) || trade.entryPrice }}</strong></span>
+              <span [class]="getLivePnl(trade) >= 0 ? 'text-emeraldAccent' : 'text-roseAccent'" class="font-black">
+                {{ getLivePnl(trade) >= 0 ? '+' : '' }}{{ getLivePnl(trade) }}%
+              </span>
+            </div>
+            <div class="grid grid-cols-2 gap-1 text-[10px] pt-1.5 border-t border-darkBorder/50">
+              <span>TP1: <strong class="text-emeraldAccent">{{ trade.tp1 || trade.targetPrice }}</strong></span>
+              <span class="text-left">SL: <strong class="text-roseAccent">{{ trade.stopLossPrice }}</strong></span>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- Top Recommended Buy Stocks Section -->
       <div class="space-y-4">
         <div class="flex items-center justify-between">
@@ -107,6 +146,9 @@ import { StockAnalysisResult, SignalType } from '../../core/models/stock.model';
               <span [class]="getIntradaySignalBadgeClass(stock.signalType)" class="text-[11px] font-bold px-2.5 py-0.5 rounded-full border">
                 {{ getIntradaySignalLabel(stock.signalType) }}
               </span>
+            </div>
+            <div *ngIf="hasOpenTrade(stock.quote.symbol, 'SWING')" class="text-[10px] font-bold text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-2 py-0.5 inline-flex items-center gap-1">
+              🟢 صفقة مفتوحة
             </div>
 
             <div>
@@ -150,6 +192,9 @@ import { StockAnalysisResult, SignalType } from '../../core/models/stock.model';
               <span [class]="getIntradaySignalBadgeClass(stock.weeklyRec!.signal)" class="text-[11px] font-bold px-2.5 py-0.5 rounded-full border">
                 {{ getIntradaySignalLabel(stock.weeklyRec!.signal) }}
               </span>
+            </div>
+            <div *ngIf="hasOpenTrade(stock.quote.symbol, 'WEEKLY')" class="text-[10px] font-bold text-cyan-300 bg-cyan-500/10 border border-cyan-500/30 rounded-lg px-2 py-0.5 inline-flex items-center gap-1">
+              🟢 صفقة مفتوحة
             </div>
 
             <div>
@@ -204,6 +249,9 @@ import { StockAnalysisResult, SignalType } from '../../core/models/stock.model';
                 <span [class]="getIntradaySignalBadgeClass(stock.intradaySignal!)" class="text-xs font-bold px-2.5 py-0.5 rounded-full border">
                   {{ getIntradaySignalLabel(stock.intradaySignal!) }}
                 </span>
+              </div>
+              <div *ngIf="hasOpenTrade(stock.quote.symbol, 'INTRADAY')" class="text-[10px] font-bold text-orange-300 bg-orange-500/10 border border-orange-500/30 rounded-lg px-2 py-0.5 inline-flex items-center gap-1">
+                🟢 صفقة مفتوحة
               </div>
 
               <div>
@@ -308,6 +356,45 @@ export class DashboardComponent {
   selectStock(stock: StockAnalysisResult) {
     this.selectedStock = stock;
     this.modalVisible = true;
+  }
+
+  selectStockBySymbol(symbol: string) {
+    const stock = this.apiService.stocks().find((s) => s.quote.symbol.toUpperCase() === symbol.toUpperCase());
+    if (stock) this.selectStock(stock);
+  }
+
+  getTradeStrategy(trade: IntradayTrade): TradeStrategy {
+    return trade.strategy || 'INTRADAY';
+  }
+
+  getStrategyShortLabel(strategy: TradeStrategy): string {
+    if (strategy === 'SWING') return '⭐ رئيسي';
+    if (strategy === 'WEEKLY') return '📅 أسبوعي';
+    return '⚡ لحظي';
+  }
+
+  getStrategyBadgeClass(strategy: TradeStrategy): string {
+    if (strategy === 'SWING') return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
+    if (strategy === 'WEEKLY') return 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30';
+    return 'bg-orange-500/15 text-orange-300 border-orange-500/30';
+  }
+
+  hasOpenTrade(symbol: string, strategy: TradeStrategy): boolean {
+    const upper = symbol.toUpperCase();
+    return this.apiService.openTrades().some(
+      (t) => t.symbol.toUpperCase() === upper && this.getTradeStrategy(t) === strategy
+    );
+  }
+
+  getLivePrice(symbol: string): number | null {
+    const stock = this.apiService.stocks().find((s) => s.quote.symbol.toUpperCase() === symbol.toUpperCase());
+    return stock ? stock.quote.currentPrice : null;
+  }
+
+  getLivePnl(trade: IntradayTrade): number {
+    const live = this.getLivePrice(trade.symbol);
+    if (!live || !trade.entryPrice) return 0;
+    return Number((((live - trade.entryPrice) / trade.entryPrice) * 100).toFixed(2));
   }
 
   getIntradaySignalLabel(signal: SignalType): string {

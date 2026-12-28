@@ -184,10 +184,15 @@ async function bootstrap() {
 
   app.get('/api/intraday-trades', async (req, res) => {
     try {
+      const rawStrategy = typeof req.query.strategy === 'string' ? req.query.strategy.toUpperCase() : undefined;
+      const validStrategy =
+        rawStrategy === 'INTRADAY' || rawStrategy === 'SWING' || rawStrategy === 'WEEKLY'
+          ? rawStrategy
+          : undefined;
       res.json({
         success: true,
-        open: intradayTracker.getOpenTrades(),
-        closed: intradayTracker.getClosedTrades()
+        open: intradayTracker.getOpenTrades(validStrategy),
+        closed: intradayTracker.getClosedTrades(validStrategy)
       });
     } catch (err: any) {
       logger.error(`Error in /api/intraday-trades: ${err}`);

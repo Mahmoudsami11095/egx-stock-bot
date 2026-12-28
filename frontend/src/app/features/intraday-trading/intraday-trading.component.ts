@@ -1,10 +1,10 @@
 import { Component, inject, signal, computed } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { RouterModule } from '@angular/router';
+import { RouterModule, ActivatedRoute } from '@angular/router';
 import { FormsModule } from '@angular/forms';
 import { StockApiService } from '../../core/services/stock-api.service';
 import { StockModalComponent } from '../../shared/components/stock-modal/stock-modal.component';
-import { StockAnalysisResult, SignalType } from '../../core/models/stock.model';
+import { StockAnalysisResult, SignalType, IntradayTrade, TradeStrategy } from '../../core/models/stock.model';
 
 type IntradayFilter = 'ALL' | 'BUY' | 'SELL';
 type ActiveTab = 'SIGNALS' | 'OPEN_TRADES' | 'CLOSED_TRADES';
@@ -395,29 +395,56 @@ type ActiveTab = 'SIGNALS' | 'OPEN_TRADES' | 'CLOSED_TRADES';
 
       <!-- ===== TAB 2: OPEN TRADES ACTIVE TRACKING ===== -->
       <div *ngIf="activeTab() === 'OPEN_TRADES'" class="space-y-4">
-        <h3 class="text-lg font-black text-white flex flex-wrap items-center gap-2">
-          <span [class]="isEgxMarketOpenNow() ? 'bg-emerald-500 animate-pulse' : 'bg-amber-400'" class="w-3 h-3 rounded-full shrink-0"></span>
-          💼 الصفقات المفتوحة حالياً تحت المتابعة والتحقق اللحظي
-          <span class="text-xs text-gray-400 font-normal">({{ apiService.openTrades().length }} صفقة نشطة)</span>
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <h3 class="text-lg font-black text-white flex flex-wrap items-center gap-2">
+            <span [class]="isEgxMarketOpenNow() ? 'bg-emerald-500 animate-pulse' : 'bg-amber-400'" class="w-3 h-3 rounded-full shrink-0"></span>
+            💼 الصفقات المفتوحة حالياً (إغلاق تلقائي كامل عند TP1 أو SL)
+            <span class="text-xs text-gray-400 font-normal">({{ filteredOpenTrades().length }} / {{ apiService.openTrades().length }} صفقة نشطة)</span>
+          </h3>
           <span [class]="isEgxMarketOpenNow() ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' : 'bg-amber-500/15 text-amber-300 border-amber-500/30'"
-                class="text-[11px] font-bold px-2.5 py-0.5 rounded-full border mr-auto">
+                class="text-[11px] font-bold px-2.5 py-0.5 rounded-full border">
             {{ isEgxMarketOpenNow() ? '🟢 الجلسة نشطة (10:00–14:30 القاهرة)' : '⏸️ السوق مغلق حالياً — يفتح الأحد–الخميس 10:00 ص القاهرة' }}
           </span>
-        </h3>
-
-        <div *ngIf="apiService.openTrades().length === 0" class="glass-card p-12 rounded-3xl text-center text-sm text-gray-400">
-          <div class="text-4xl mb-3">💼</div>
-          <p class="font-bold text-white text-base mb-1">لا توجد صفقات مفتوحة حالياً</p>
-          <p *ngIf="isEgxMarketOpenNow()" class="text-xs text-gray-400">يقوم البوت بفتح صفقات جديدة تلقائياً فور رصد إشارة شراء فنية قوية داخل الجلسة.</p>
-          <p *ngIf="!isEgxMarketOpenNow()" class="text-xs text-amber-300/90">السوق المصري مغلق حالياً — يتم تعليق فتح الصفقات اللحظية خارج أوقات التداول (الأحد–الخميس 10:00 ص حتى 2:30 م بتوقيت القاهرة) لتجنب الإشارات الوهمية، وتُغلق الصفقات السابقة تلقائياً عند نهاية الجلسة.</p>
         </div>
 
-        <div *ngIf="apiService.openTrades().length > 0" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-          <div *ngFor="let trade of apiService.openTrades()"
+        <!-- Strategy Filter Pills -->
+        <div class="flex items-center gap-2 flex-wrap bg-darkCard/40 p-2.5 rounded-2xl border border-darkBorder/60">
+          <button (click)="tradeStrategyFilter.set('ALL')"
+                  [class]="tradeStrategyFilter() === 'ALL' ? 'bg-white text-black font-black' : 'bg-darkCard text-gray-300 hover:bg-darkBorder border border-darkBorder'"
+                  class="px-3.5 py-1.5 rounded-xl text-xs transition-all">
+            الكل ({{ apiService.openTrades().length }})
+          </button>
+          <button (click)="tradeStrategyFilter.set('SWING')"
+                  [class]="tradeStrategyFilter() === 'SWING' ? 'bg-emerald-500 text-black font-black' : 'bg-darkCard text-emerald-300 hover:bg-darkBorder border border-emerald-500/20'"
+                  class="px-3.5 py-1.5 rounded-xl text-xs transition-all">
+            ⭐ توصيات رئيسية ({{ countTradesByStrategy(apiService.openTrades(), 'SWING') }})
+          </button>
+          <button (click)="tradeStrategyFilter.set('WEEKLY')"
+                  [class]="tradeStrategyFilter() === 'WEEKLY' ? 'bg-cyan-400 text-black font-black' : 'bg-darkCard text-cyan-300 hover:bg-darkBorder border border-cyan-500/20'"
+                  class="px-3.5 py-1.5 rounded-xl text-xs transition-all">
+            📅 أسبوعي ({{ countTradesByStrategy(apiService.openTrades(), 'WEEKLY') }})
+          </button>
+          <button (click)="tradeStrategyFilter.set('INTRADAY')"
+                  [class]="tradeStrategyFilter() === 'INTRADAY' ? 'bg-orange-400 text-black font-black' : 'bg-darkCard text-orange-300 hover:bg-darkBorder border border-orange-500/20'"
+                  class="px-3.5 py-1.5 rounded-xl text-xs transition-all">
+            ⚡ لحظي ({{ countTradesByStrategy(apiService.openTrades(), 'INTRADAY') }})
+          </button>
+        </div>
+
+        <div *ngIf="filteredOpenTrades().length === 0" class="glass-card p-12 rounded-3xl text-center text-sm text-gray-400">
+          <div class="text-4xl mb-3">💼</div>
+          <p class="font-bold text-white text-base mb-1">لا توجد صفقات مفتوحة ضمن هذا التصنيف حالياً</p>
+          <p *ngIf="isEgxMarketOpenNow()" class="text-xs text-gray-400">يتم فتح الصفقات تلقائياً فور ظهور توصية شراء (رئيسية أو أسبوعية أو لحظية)، وتُغلق بالكامل تلقائياً عند لمس TP1 أو SL.</p>
+          <p *ngIf="!isEgxMarketOpenNow()" class="text-xs text-amber-300/90">السوق المصري مغلق حالياً — يتم فتح الصفقات الجديدة خلال أوقات التداول (الأحد–الخميس 10:00 ص حتى 2:30 م بتوقيت القاهرة)، وتبقى الصفقات المفتوحة نشطة عبر الجلسات حتى لمس TP1 أو SL.</p>
+        </div>
+
+        <div *ngIf="filteredOpenTrades().length > 0" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+          <div *ngFor="let trade of filteredOpenTrades()"
                (click)="selectStockBySymbol(trade.symbol)"
-               class="glass-card p-5 rounded-2xl hover:border-emerald-500/50 transition-all cursor-pointer group space-y-4 border-l-4 border-l-emerald-500">
+               class="glass-card p-5 rounded-2xl hover:border-emerald-500/50 transition-all cursor-pointer group space-y-4 border-l-4"
+               [ngClass]="getTradeStrategy(trade) === 'SWING' ? 'border-l-emerald-500' : (getTradeStrategy(trade) === 'WEEKLY' ? 'border-l-cyan-400' : 'border-l-orange-400')">
             <!-- Header -->
-            <div class="flex items-center justify-between">
+            <div class="flex items-start justify-between gap-2">
               <div>
                 <span class="font-black text-white text-base group-hover:text-emerald-400 transition-colors">
                   {{ trade.symbol }}
@@ -425,8 +452,8 @@ type ActiveTab = 'SIGNALS' | 'OPEN_TRADES' | 'CLOSED_TRADES';
                 <span class="text-[10px] text-gray-400 block mt-0.5">بدأت: {{ formatDate(trade.entryTime) }}</span>
               </div>
               <div class="flex flex-col items-end gap-1">
-                <span class="bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-[10px] font-bold px-2.5 py-0.5 rounded-full">
-                  ACTIVE OPEN
+                <span [class]="getStrategyBadgeClass(getTradeStrategy(trade))" class="text-[10px] font-bold px-2 py-0.5 rounded-full border whitespace-nowrap">
+                  {{ getStrategyLabel(getTradeStrategy(trade)) }}
                 </span>
                 <span *ngIf="trade.tp1Hit" class="bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[10px] font-bold px-2 py-0.5 rounded-full">
                   ✅ TP1 محقق — الوقف عند التعادل
@@ -454,14 +481,21 @@ type ActiveTab = 'SIGNALS' | 'OPEN_TRADES' | 'CLOSED_TRADES';
 
             <!-- Targets / Stop loss detail -->
             <div class="space-y-2">
-              <div class="flex justify-between items-center text-[10px] text-gray-400 bg-darkCard/50 p-1.5 rounded-lg border border-darkBorder/40">
-                <span>دخول: <strong class="text-white">{{ trade.entryPrice }}</strong></span>
-                <span>وقف: <strong class="text-rose-400">{{ trade.stopLossPrice }}</strong> <span class="text-rose-400/80">({{ getPercentage(trade.entryPrice, trade.stopLossPrice) }}%)</span></span>
+              <div class="grid grid-cols-2 gap-1.5 text-[10px] text-gray-400 bg-darkCard/50 p-2 rounded-lg border border-darkBorder/40">
+                <div>
+                  <span class="block text-emerald-400/90 font-bold">هدف الإغلاق (TP1)</span>
+                  <strong class="text-emerald-400 text-xs">{{ trade.tp1 || trade.targetPrice }}</strong>
+                  <span class="opacity-80 mr-1">(+{{ getPercentage(trade.entryPrice, trade.tp1 || trade.targetPrice) }}%)</span>
+                </div>
+                <div class="text-left">
+                  <span class="block text-rose-400/90 font-bold">وقف الخسارة (SL)</span>
+                  <strong class="text-rose-400 text-xs">{{ trade.stopLossPrice }}</strong>
+                  <span class="opacity-80 mr-1">({{ getPercentage(trade.entryPrice, trade.stopLossPrice) }}%)</span>
+                </div>
               </div>
-              <div class="grid grid-cols-3 gap-1 text-[10px] text-center bg-darkCard/50 p-1.5 rounded-lg border border-darkBorder/40">
-                <div><span class="block text-cyan-400/80">هدف 1</span><strong class="text-cyan-400">{{ trade.tp1 || '-' }}</strong> <span class="block opacity-80 text-gray-400">({{ getPercentage(trade.entryPrice, trade.tp1) }}%)</span></div>
-                <div class="border-x border-darkBorder/40"><span class="block text-cyan-400/80">هدف 2</span><strong class="text-cyan-400">{{ trade.tp2 || '-' }}</strong> <span class="block opacity-80 text-gray-400">({{ getPercentage(trade.entryPrice, trade.tp2) }}%)</span></div>
-                <div><span class="block text-cyan-400/80">هدف 3</span><strong class="text-cyan-400">{{ trade.tp3 || '-' }}</strong> <span class="block opacity-80 text-gray-400">({{ getPercentage(trade.entryPrice, trade.tp3) }}%)</span></div>
+              <div *ngIf="trade.tp2 || trade.tp3" class="grid grid-cols-2 gap-1 text-[10px] text-center bg-darkCard/30 p-1.5 rounded-lg border border-darkBorder/30">
+                <div><span class="block text-gray-500">هدف 2 (مرجعي)</span><strong class="text-cyan-400/80">{{ trade.tp2 || '-' }}</strong></div>
+                <div class="border-r border-darkBorder/40"><span class="block text-gray-500">هدف 3 (مرجعي)</span><strong class="text-cyan-400/80">{{ trade.tp3 || '-' }}</strong></div>
               </div>
               
               <!-- ProgressBar visual guide -->
@@ -488,21 +522,46 @@ type ActiveTab = 'SIGNALS' | 'OPEN_TRADES' | 'CLOSED_TRADES';
       <div *ngIf="activeTab() === 'CLOSED_TRADES'" class="space-y-4">
         <h3 class="text-lg font-black text-white flex flex-wrap items-center gap-2">
           <span class="w-3 h-3 rounded-full bg-gray-500"></span>
-          📁 أرشيف وسجل صفقات المضاربة المنتهية والمغلقة
-          <span class="text-xs text-gray-400 font-normal">({{ apiService.closedTrades().length }} صفقة مغلقة)</span>
+          📁 أرشيف وسجل الصفقات المنتهية والمغلقة
+          <span class="text-xs text-gray-400 font-normal">({{ filteredClosedTrades().length }} / {{ apiService.closedTrades().length }} صفقة مغلقة)</span>
         </h3>
 
-        <div *ngIf="apiService.closedTrades().length === 0" class="glass-card p-12 rounded-3xl text-center text-sm text-gray-400">
-          <div class="text-4xl mb-3">📁</div>
-          <p class="font-bold text-white text-base mb-1">لا توجد صفقات منتهية في الأرشيف</p>
-          <p class="text-xs text-gray-400">سيتم حفظ تاريخ الصفقات هنا تلقائياً فور تحقيق الأهداف أو تفعيل وقف الخسارة أو الإغلاق التلقائي بنهاية الجلسة (14:30 القاهرة).</p>
+        <!-- Strategy Filter Pills -->
+        <div class="flex items-center gap-2 flex-wrap bg-darkCard/40 p-2.5 rounded-2xl border border-darkBorder/60">
+          <button (click)="tradeStrategyFilter.set('ALL')"
+                  [class]="tradeStrategyFilter() === 'ALL' ? 'bg-white text-black font-black' : 'bg-darkCard text-gray-300 hover:bg-darkBorder border border-darkBorder'"
+                  class="px-3.5 py-1.5 rounded-xl text-xs transition-all">
+            الكل ({{ apiService.closedTrades().length }})
+          </button>
+          <button (click)="tradeStrategyFilter.set('SWING')"
+                  [class]="tradeStrategyFilter() === 'SWING' ? 'bg-emerald-500 text-black font-black' : 'bg-darkCard text-emerald-300 hover:bg-darkBorder border border-emerald-500/20'"
+                  class="px-3.5 py-1.5 rounded-xl text-xs transition-all">
+            ⭐ توصيات رئيسية ({{ countTradesByStrategy(apiService.closedTrades(), 'SWING') }})
+          </button>
+          <button (click)="tradeStrategyFilter.set('WEEKLY')"
+                  [class]="tradeStrategyFilter() === 'WEEKLY' ? 'bg-cyan-400 text-black font-black' : 'bg-darkCard text-cyan-300 hover:bg-darkBorder border border-cyan-500/20'"
+                  class="px-3.5 py-1.5 rounded-xl text-xs transition-all">
+            📅 أسبوعي ({{ countTradesByStrategy(apiService.closedTrades(), 'WEEKLY') }})
+          </button>
+          <button (click)="tradeStrategyFilter.set('INTRADAY')"
+                  [class]="tradeStrategyFilter() === 'INTRADAY' ? 'bg-orange-400 text-black font-black' : 'bg-darkCard text-orange-300 hover:bg-darkBorder border border-orange-500/20'"
+                  class="px-3.5 py-1.5 rounded-xl text-xs transition-all">
+            ⚡ لحظي ({{ countTradesByStrategy(apiService.closedTrades(), 'INTRADAY') }})
+          </button>
         </div>
 
-        <div *ngIf="apiService.closedTrades().length > 0" class="overflow-x-auto glass-card rounded-2xl border border-darkBorder/60">
+        <div *ngIf="filteredClosedTrades().length === 0" class="glass-card p-12 rounded-3xl text-center text-sm text-gray-400">
+          <div class="text-4xl mb-3">📁</div>
+          <p class="font-bold text-white text-base mb-1">لا توجد صفقات منتهية ضمن هذا التصنيف</p>
+          <p class="text-xs text-gray-400">سيتم حفظ تاريخ الصفقات هنا تلقائياً فور تحقيق الهدف الأول (TP1) أو تفعيل وقف الخسارة (SL).</p>
+        </div>
+
+        <div *ngIf="filteredClosedTrades().length > 0" class="overflow-x-auto glass-card rounded-2xl border border-darkBorder/60">
           <table class="w-full text-right text-sm">
             <thead>
               <tr class="bg-darkCard text-gray-400 border-b border-darkBorder">
                 <th class="p-4 font-black">السهم</th>
+                <th class="p-4 font-black">نوع التوصية</th>
                 <th class="p-4 font-black">الحالة والنتيجة</th>
                 <th class="p-4 font-black">سعر الدخول</th>
                 <th class="p-4 font-black">سعر الإغلاق</th>
@@ -512,14 +571,19 @@ type ActiveTab = 'SIGNALS' | 'OPEN_TRADES' | 'CLOSED_TRADES';
               </tr>
             </thead>
             <tbody>
-              <tr *ngFor="let trade of apiService.closedTrades()" class="border-b border-darkBorder/40 hover:bg-darkCard/25 transition-colors">
+              <tr *ngFor="let trade of filteredClosedTrades()" class="border-b border-darkBorder/40 hover:bg-darkCard/25 transition-colors">
                 <td class="p-4 font-black text-white">
                   {{ trade.symbol }}
                 </td>
                 <td class="p-4">
+                  <span [class]="getStrategyBadgeClass(getTradeStrategy(trade))" class="text-[11px] font-bold px-2.5 py-1 rounded-full border whitespace-nowrap">
+                    {{ getStrategyLabel(getTradeStrategy(trade)) }}
+                  </span>
+                </td>
+                <td class="p-4">
                   <span [class]="trade.status === 'CLOSED_TARGET_HIT' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' : (trade.status === 'CLOSED_EOD' ? 'bg-cyan-500/10 text-cyan-300 border-cyan-500/20' : 'bg-rose-500/10 text-rose-400 border-rose-500/20')"
-                        class="text-xs font-bold px-2.5 py-1 rounded-full border">
-                    {{ trade.status === 'CLOSED_TARGET_HIT' ? '🎯 تم تحقيق الهدف' : (trade.status === 'CLOSED_EOD' ? '🏁 إغلاق الجلسة' : '🚨 وقف خسارة') }}
+                        class="text-xs font-bold px-2.5 py-1 rounded-full border whitespace-nowrap">
+                    {{ trade.status === 'CLOSED_TARGET_HIT' ? '🎯 تحقيق TP1' : (trade.status === 'CLOSED_EOD' ? '🏁 إغلاق الجلسة' : '🚨 وقف خسارة') }}
                   </span>
                 </td>
                 <td class="p-4 text-gray-300 font-bold">{{ trade.entryPrice }} ج.م</td>
@@ -553,13 +617,67 @@ type ActiveTab = 'SIGNALS' | 'OPEN_TRADES' | 'CLOSED_TRADES';
 })
 export class IntradayTradingComponent {
   public apiService = inject(StockApiService);
+  private route = inject(ActivatedRoute);
   public modalVisible = false;
   public selectedStock: StockAnalysisResult | null = null;
 
   public activeTab = signal<ActiveTab>('SIGNALS');
   public activeFilter = signal<IntradayFilter>('ALL');
+  public tradeStrategyFilter = signal<'ALL' | TradeStrategy>('ALL');
   public searchTerm = signal<string>('');
   public sortBy = signal<'BEST_TA' | 'RISK_REWARD' | 'VOLUME' | 'POTENTIAL_GAIN' | 'PRICE_CHANGE'>('BEST_TA');
+
+  constructor() {
+    this.route.queryParamMap.subscribe((params) => {
+      const tab = params.get('tab');
+      if (tab === 'OPEN_TRADES' || tab === 'CLOSED_TRADES' || tab === 'SIGNALS') {
+        this.activeTab.set(tab);
+      }
+      const strategy = params.get('strategy');
+      if (strategy === 'ALL' || strategy === 'SWING' || strategy === 'WEEKLY' || strategy === 'INTRADAY') {
+        this.tradeStrategyFilter.set(strategy);
+      }
+    });
+  }
+
+  public filteredOpenTrades = computed(() => {
+    const f = this.tradeStrategyFilter();
+    const list = this.apiService.openTrades();
+    return f === 'ALL' ? list : list.filter((t) => this.getTradeStrategy(t) === f);
+  });
+
+  public filteredClosedTrades = computed(() => {
+    const f = this.tradeStrategyFilter();
+    const list = this.apiService.closedTrades();
+    const filtered = f === 'ALL' ? list : list.filter((t) => this.getTradeStrategy(t) === f);
+    return [...filtered].reverse();
+  });
+
+  getTradeStrategy(trade: IntradayTrade): TradeStrategy {
+    return trade.strategy || 'INTRADAY';
+  }
+
+  getStrategyLabel(strategy: TradeStrategy): string {
+    switch (strategy) {
+      case 'SWING': return '⭐ توصية رئيسية';
+      case 'WEEKLY': return '📅 أسبوعي (1-4 أسابيع)';
+      case 'INTRADAY':
+      default: return '⚡ مضاربة لحظية';
+    }
+  }
+
+  getStrategyBadgeClass(strategy: TradeStrategy): string {
+    switch (strategy) {
+      case 'SWING': return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
+      case 'WEEKLY': return 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30';
+      case 'INTRADAY':
+      default: return 'bg-orange-500/15 text-orange-300 border-orange-500/30';
+    }
+  }
+
+  countTradesByStrategy(list: IntradayTrade[], strategy: TradeStrategy): number {
+    return list.filter((t) => this.getTradeStrategy(t) === strategy).length;
+  }
 
   // ─── Computed lists: ALL intraday stocks with Institutional TA Ranking ───
   private isHalalOnly = (s: StockAnalysisResult) => s.shariaTier !== 'NON_COMPLIANT';

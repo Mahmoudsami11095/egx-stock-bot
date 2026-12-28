@@ -33,7 +33,8 @@
     "dailyMaxLossPercent": -2.5,
     "breakevenBufferPercent": 0.3,
     "banSameDayReentryAfterStop": true,
-    "autoCloseAtSessionEnd": false
+    "autoCloseAtSessionEnd": false,
+    "closeFullAtTp1": true
   },
   "weekly": {
     "weights": {
@@ -55,6 +56,27 @@
     },
     "minRrTp1": 1.8,
     "minRrTp2": 2.2
+  },
+  "tradeTracking": {
+    "closeFullAtTp1": true,
+    "swing": {
+      "enabled": true,
+      "maxConcurrentOpenTrades": 6,
+      "maxOpenTradesPerSector": 2,
+      "reopenCooldownMinutes": 240,
+      "banSameDayReentryAfterStop": true,
+      "minPriceEgp": 1.0,
+      "minAdvEgp": 500000
+    },
+    "weekly": {
+      "enabled": true,
+      "maxConcurrentOpenTrades": 6,
+      "maxOpenTradesPerSector": 2,
+      "reopenCooldownMinutes": 1440,
+      "banSameDayReentryAfterStop": true,
+      "minPriceEgp": 1.0,
+      "minAdvEgp": 500000
+    }
   },
   "thresholds": {
     "strongBuy": 65,

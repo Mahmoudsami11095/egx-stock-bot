@@ -1064,7 +1064,7 @@ async function runTests(): Promise<void> {
       ]),
       'utf-8'
     );
-    const tracker = new IntradayTrackerService(tmpFile);
+    const tracker = new IntradayTrackerService(tmpFile, { closeFullAtTp1: false });
     const noopBot: any = { broadcastRawMessage: async () => {} };
 
     // Hit TP1 (102.0) -> partial exit, stop raised to breakeven (100.3), target moved to TP2 (104)
@@ -1472,10 +1472,93 @@ async function runTests(): Promise<void> {
     assert.ok(html.includes('<b>') && html.includes('<code>'), 'Formatting tags must remain intact');
   });
 
+  // 41. Multi-strategy automated tracking (SWING, WEEKLY, INTRADAY) with full 100% close at TP1 or SL
+  await test('41. Tracker opens SWING, WEEKLY, and INTRADAY independently, blocks NON_COMPLIANT, and closes 100% at TP1/SL', async () => {
+    const tmpFile = path.join(os.tmpdir(), `egx_test_multistrat_${Date.now()}.json`);
+    const tracker = new IntradayTrackerService(tmpFile);
+    const noopBot: any = { broadcastRawMessage: async () => {} };
+    const midTime = new Date('2026-12-28T09:30:00Z'); // 11:30 Cairo Monday
+
+    // 1) Verify full 100% close at TP1 (not staged 50/50) for default tracker
+    const efidIntraday: any = {
+      quote: makeQuote({ symbol: 'SVCE', currentPrice: 100, avgVolume: 2_000_000 }),
+      shariaTier: 'COMPLIANT',
+      intradaySignal: 'BUY',
+      intradayScore: 2.5,
+      intradayEntry: 100,
+      intradayTarget: 104, // TP2
+      intradayTp1: 102,
+      intradayTp2: 104,
+      intradayStopLoss: 98,
+      intradayReasons: ['orb'],
+      activeVetoes: [],
+      positionSizePercent: 5,
+    };
+    await tracker.trackAndCheck([efidIntraday], noopBot, midTime);
+    assert.strictEqual(tracker.getOpenTrades('INTRADAY').length, 1);
+
+    await tracker.checkTradeClosures([{ symbol: 'SVCE', price: 102 }], noopBot);
+    assert.strictEqual(tracker.getOpenTrades('INTRADAY').length, 0, 'INTRADAY must close 100% at TP1');
+    const svceClosed = tracker.getClosedTrades('INTRADAY')[0];
+    assert.strictEqual(svceClosed.status, 'CLOSED_TARGET_HIT');
+    assert.strictEqual(svceClosed.pnlPercentage, 2.0);
+
+    // 2) Verify SWING & WEEKLY open independently on same symbol (EFID) and NON_COMPLIANT is blocked
+    const efidMulti: any = {
+      quote: makeQuote({ symbol: 'EFID', currentPrice: 22, avgVolume: 1_000_000 }),
+      shariaTier: 'COMPLIANT',
+      signalType: 'BUY',
+      signalScore: 52,
+      reasons: ['strong swing'],
+      suggestedTarget: { target1: 25, target2: 30 },
+      suggestedStopLoss: 20.5,
+      weeklyRec: {
+        signal: 'BUY',
+        score: 56,
+        action: 'شراء أسبوعي',
+        badge: 'شراء',
+        horizonLabel: '1 - 4 أسابيع',
+        entryZone: { min: 21.5, max: 22.5 },
+        target1: 26,
+        target2: 31,
+        stopLoss: 20,
+        riskRewardRatio: 2,
+        reasons: ['weekly stack'],
+        activeVetoes: [],
+      },
+      activeVetoes: [],
+      positionSizePercent: 10,
+      sectorContext: { sectorKey: 'Food & Beverage', rotationPhase: 'MARKUP', rotationScore: 70, breadthAboveEma50Percent: 60, liquiditySharePercent: 10, avgVolumeSurge: 1.4, inflowRank: 2, totalSectors: 20 },
+    };
+    const nonHalal: any = {
+      ...efidMulti,
+      quote: makeQuote({ symbol: 'BAD1', currentPrice: 22, avgVolume: 1_000_000 }),
+      shariaTier: 'NON_COMPLIANT',
+    };
+    await tracker.trackAndCheck([efidMulti, nonHalal], noopBot, midTime);
+    assert.strictEqual(tracker.getOpenTrades('SWING').length, 1, 'SWING must open for EFID and skip NON_COMPLIANT');
+    assert.strictEqual(tracker.getOpenTrades('WEEKLY').length, 1, 'WEEKLY must open independently for EFID');
+    assert.strictEqual(tracker.getOpenTrades('SWING')[0].symbol, 'EFID');
+    assert.strictEqual(tracker.getOpenTrades('WEEKLY')[0].symbol, 'EFID');
+
+    // Hit SWING TP1 (25) — closes SWING only; WEEKLY (TP1=26) remains OPEN
+    await tracker.checkTradeClosures([{ symbol: 'EFID', price: 25 }], noopBot);
+    assert.strictEqual(tracker.getOpenTrades('SWING').length, 0, 'SWING must close at its TP1 (25)');
+    assert.strictEqual(tracker.getOpenTrades('WEEKLY').length, 1, 'WEEKLY must stay OPEN until TP1 (26)');
+
+    // Hit WEEKLY TP1 (26) — closes WEEKLY as CLOSED_TARGET_HIT
+    await tracker.checkTradeClosures([{ symbol: 'EFID', price: 26 }], noopBot);
+    assert.strictEqual(tracker.getOpenTrades('WEEKLY').length, 0, 'WEEKLY must close at its TP1 (26)');
+    assert.strictEqual(tracker.getClosedTrades('SWING')[0].status, 'CLOSED_TARGET_HIT');
+    assert.strictEqual(tracker.getClosedTrades('WEEKLY')[0].status, 'CLOSED_TARGET_HIT');
+
+    fs.unlinkSync(tmpFile);
+  });
+
   if (prevVercel === undefined) delete process.env.VERCEL;
   else process.env.VERCEL = prevVercel;
 
-  console.log(`\n🎉 All ${passed}/40 Signal Engine unit tests passed!`);
+  console.log(`\n🎉 All ${passed}/41 Signal Engine unit tests passed!`);
 }
 
 runTests().catch((err) => {

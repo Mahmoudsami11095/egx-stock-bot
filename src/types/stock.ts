@@ -262,6 +262,7 @@ export interface StockAnalysisResult {
     purificationPercent?: number;
     reason?: string;
   };
+  shariaTier?: string;
   fxSensitivity?: number;
   devaluationAdjustment?: number;
   liquidityCapWarning?: string;
@@ -314,9 +315,12 @@ export interface AlertState {
   lastPrice: number;
 }
 
+export type TradeStrategy = 'INTRADAY' | 'SWING' | 'WEEKLY';
+
 export interface IntradayTrade {
   id: string;
   symbol: string;
+  strategy?: TradeStrategy;
   recommendationType: 'BUY' | 'STRONG_BUY' | 'NEUTRAL';
   entryPrice: number;
   targetPrice: number;

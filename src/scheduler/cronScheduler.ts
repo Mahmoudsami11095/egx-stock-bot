@@ -212,6 +212,7 @@ export class CronSchedulerService {
           regime,
           benchmarkContext
         );
+        analysis.shariaTier = this.shariaService.getShariaInfo(r.stock.symbol).tier;
         analyses.push(analysis);
         logger.info(`[Scan] ${r.stock.symbol}: ${r.quote.currentPrice} EGP | FV: ${r.automatedFairValue} | Score: ${analysis.signalScore} (${analysis.signalType}) | Regime: ${regime}`);
 

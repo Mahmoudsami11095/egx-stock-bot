@@ -228,21 +228,35 @@ export function setupCommands(
     else ctx.reply(`⚠️ لم يتم العثور على السهم <b>${symbol}</b> في القائمة.`, { parse_mode: 'HTML' });
   });
 
-  // 9. /trades - List open intraday trades
+  // 9. /trades - List open tracked trades across SWING, WEEKLY, and INTRADAY
   bot.command('trades', (ctx: Context) => {
     const openTrades = intradayTracker.getOpenTrades();
     if (openTrades.length === 0) {
-      return ctx.replyWithHTML('ℹ️ <b>لا توجد توصيات مضاربة لحظية مفتوحة حالياً.</b>');
+      return ctx.replyWithHTML('ℹ️ <b>لا توجد صفقات مفتوحة حالياً.</b>');
     }
 
-    let msg = `🎯 <b>توصيات المضاربة اللحظية المفتوحة حالياً (${openTrades.length}):</b>\n\n`;
+    const badgeFor = (strategy?: string): string => {
+      if (strategy === 'SWING') return '⭐ رئيسي';
+      if (strategy === 'WEEKLY') return '📅 أسبوعي';
+      return '⚡ لحظي';
+    };
+
+    const swingCount = openTrades.filter((t) => t.strategy === 'SWING').length;
+    const weeklyCount = openTrades.filter((t) => t.strategy === 'WEEKLY').length;
+    const intradayCount = openTrades.filter((t) => !t.strategy || t.strategy === 'INTRADAY').length;
+
+    let msg = `🎯 <b>الصفقات المفتوحة حالياً (${openTrades.length}):</b>\n`;
+    msg += `<i>⭐ رئيسي: ${swingCount} | 📅 أسبوعي: ${weeklyCount} | ⚡ لحظي: ${intradayCount}</i>\n`;
+    msg += `<i>الإغلاق تلقائي بالكامل عند TP1 أو SL</i>\n\n`;
+
     for (const t of openTrades) {
       const entryDate = new Date(t.entryTime).toLocaleString('ar-EG');
-      msg += `🔹 <b>${t.symbol}</b> (${t.recommendationType === 'STRONG_BUY' ? 'شراء قوي' : 'شراء'})\n`;
+      const tp1 = t.tp1 ?? t.targetPrice;
+      msg += `🔹 <b>${t.symbol}</b> [${badgeFor(t.strategy)}] (${t.recommendationType === 'STRONG_BUY' ? 'شراء قوي' : 'شراء'})\n`;
       msg += `💵 سعر الدخول: <code>${t.entryPrice} ج.م</code>\n`;
-      msg += `🎯 الهدف اللحظي: <code>${t.targetPrice} ج.م</code>\n`;
-      msg += `🛑 وقف الخسارة: <code>${t.stopLossPrice} ج.م</code>\n`;
-      msg += `⏰ وقت التوصية: <i>${entryDate}</i>\n\n`;
+      msg += `🎯 هدف الإغلاق (TP1): <code>${tp1} ج.م</code>\n`;
+      msg += `🛑 وقف الخسارة (SL): <code>${t.stopLossPrice} ج.م</code>\n`;
+      msg += `⏰ وقت الفتح: <i>${entryDate}</i>\n\n`;
     }
     ctx.replyWithHTML(msg);
   });
@@ -279,42 +293,63 @@ export function setupCommands(
     }
   });
 
-  // 10. /performance - Show statistics for closed trades
+  // 10. /performance - Show statistics for closed trades overall and per strategy
   bot.command('performance', (ctx: Context) => {
     const closedTrades = intradayTracker.getClosedTrades();
     if (closedTrades.length === 0) {
-      return ctx.replyWithHTML('ℹ️ <b>لا توجد توصيات مغلقة لتحديد إحصائيات الأداء بعد.</b>');
+      return ctx.replyWithHTML('ℹ️ <b>لا توجد صفقات مغلقة لتحديد إحصائيات الأداء بعد.</b>');
     }
 
+    const badgeFor = (strategy?: string): string => {
+      if (strategy === 'SWING') return '⭐ رئيسي';
+      if (strategy === 'WEEKLY') return '📅 أسبوعي';
+      return '⚡ لحظي';
+    };
+
     const total = closedTrades.length;
-    const targetHits = closedTrades.filter(t => t.status === 'CLOSED_TARGET_HIT');
-    const stopLossHits = closedTrades.filter(t => t.status === 'CLOSED_STOP_LOSS_HIT');
-    
+    const targetHits = closedTrades.filter((t) => t.status === 'CLOSED_TARGET_HIT');
+    const stopLossHits = closedTrades.filter((t) => t.status === 'CLOSED_STOP_LOSS_HIT');
+
     const winCount = targetHits.length;
     const lossCount = stopLossHits.length;
     const winRate = Number(((winCount / total) * 100).toFixed(1));
 
-    // Calculate total and average P&L %
     let totalPnl = 0;
     for (const t of closedTrades) {
       totalPnl += t.pnlPercentage || 0;
     }
     const avgPnl = Number((totalPnl / total).toFixed(2));
 
-    let msg = `📈 <b>إحصائيات أداء توصيات المضاربة اللحظية (Performance):</b>\n\n`;
+    let msg = `📈 <b>إحصائيات أداء الصفقات المغلقة (Performance):</b>\n\n`;
     msg += `📊 إجمالي الصفقات المغلقة: <b>${total}</b>\n`;
-    msg += `🟢 الأهداف المحققة (🎯): <b>${winCount}</b>\n`;
-    msg += `🔴 وقف الخسارة المفعل (🛑): <b>${lossCount}</b>\n`;
+    msg += `🟢 الأهداف المحققة (TP1): <b>${winCount}</b>\n`;
+    msg += `🔴 وقف الخسارة المفعل (SL): <b>${lossCount}</b>\n`;
     msg += `🎯 نسبة النجاح (Win Rate): <b>${winRate}%</b>\n`;
     msg += `📈 إجمالي الأرباح/الخسائر المجمعة: <b>${totalPnl > 0 ? '+' : ''}${totalPnl.toFixed(2)}%</b>\n`;
     msg += `📊 متوسط الأرباح/الخسائر لكل صفقة: <b>${avgPnl > 0 ? '+' : ''}${avgPnl}%</b>\n\n`;
 
+    msg += `<b>📋 تفصيل الأداء حسب نوع التوصية:</b>\n`;
+    for (const st of ['SWING', 'WEEKLY', 'INTRADAY'] as const) {
+      const list = closedTrades.filter((t) => (t.strategy || 'INTRADAY') === st);
+      if (list.length === 0) continue;
+      const stWins = list.filter((t) => t.status === 'CLOSED_TARGET_HIT').length;
+      const stPnl = list.reduce((s, t) => s + (t.pnlPercentage || 0), 0);
+      const stWr = Number(((stWins / list.length) * 100).toFixed(1));
+      msg += `• ${badgeFor(st)}: <b>${list.length}</b> صفقة | نجاح <b>${stWr}%</b> | العائد <b>${stPnl > 0 ? '+' : ''}${stPnl.toFixed(2)}%</b>\n`;
+    }
+    msg += `\n`;
+
     msg += `🕒 <i>آخر 5 صفقات مغلقة:</i>\n`;
     const recent = closedTrades.slice(-5).reverse();
     for (const t of recent) {
-      const icon = t.status === 'CLOSED_TARGET_HIT' ? '🟢 🎯' : '🔴 🛑';
+      const icon =
+        t.status === 'CLOSED_TARGET_HIT'
+          ? '🟢 🎯'
+          : t.status === 'CLOSED_EOD'
+          ? '🏁'
+          : '🔴 🛑';
       const pnl = t.pnlPercentage !== undefined ? t.pnlPercentage : 0;
-      msg += `${icon} <b>${t.symbol}</b>: الدخول: <code>${t.entryPrice}</code> | الإغلاق: <code>${t.closePrice}</code> | العائد: <b>${pnl > 0 ? '+' : ''}${pnl}%</b>\n`;
+      msg += `${icon} <b>${t.symbol}</b> [${badgeFor(t.strategy)}]: الدخول <code>${t.entryPrice}</code> | الإغلاق <code>${t.closePrice}</code> | العائد <b>${pnl > 0 ? '+' : ''}${pnl}%</b>\n`;
     }
 
     ctx.replyWithHTML(msg);

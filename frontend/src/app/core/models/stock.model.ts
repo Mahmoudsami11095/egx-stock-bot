@@ -268,9 +268,12 @@ export interface GoldPrices {
   };
 }
 
+export type TradeStrategy = 'INTRADAY' | 'SWING' | 'WEEKLY';
+
 export interface IntradayTrade {
   id: string;
   symbol: string;
+  strategy?: TradeStrategy;
   recommendationType: 'BUY' | 'STRONG_BUY' | 'NEUTRAL';
   entryPrice: number;
   targetPrice: number;
