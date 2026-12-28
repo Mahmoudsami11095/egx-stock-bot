@@ -26,6 +26,7 @@ export interface StockQuote {
   marketCap?: number;
   dividendYield?: number;
   dividendPerShare?: number;
+  currency?: 'EGP' | 'USD';
 }
 
 export type SignalType = 'STRONG_BUY' | 'BUY' | 'NEUTRAL' | 'TRIM' | 'SELL' | 'STRONG_SELL';

@@ -18,16 +18,30 @@ export const BASE_USD_EGP_RATE = 48.0;
 
 export const SECTOR_FX_SENSITIVITY: Record<string, number> = {
   'Pharmaceuticals': -0.10, // import-dependent APIs
+  'Healthcare': -0.05,
   'Food & Beverage': -0.05,  // import-dependent commodities
   'Telecommunications': 0.05, // dollar-linked infrastructure but local pricing power
-  'Construction': -0.05,      // steel/cement import costs
+  'Technology & FinTech': 0.05,
+  'Construction': 0.05,      // regional USD contracting exposure (e.g. ORAS)
+  'Building Materials': -0.05, // energy/import input costs
   'Textiles & Consumer Goods': 0.10, // export-heavy (e.g. Oriental Weavers exports globally)
+  'Consumer Goods': -0.05,
+  'Consumer Services': 0.0,
   'Industrial Cables & Energy': 0.20, // heavy exporter (Elsewedy SWDY)
   'Oil & Gas': 0.25,          // heavily dollarized parity (AMOC)
   'Petrochemicals': 0.20,     // dollar-denominated prices (SKPC)
+  'Fertilizers': 0.20,        // dollar-denominated export fertilizers (ABUK, MFPC)
+  'Petrochemicals & Fertilizers': 0.20,
   'Metals & Mining': 0.15,    // global metal pricing (EGAL)
-  'Banking': -0.05,           // localized assets
+  'Basic Resources': 0.15,
+  'Shipping & Transportation': 0.20, // USD port/freight tariffs (ALCN)
+  'Tourism & Leisure': 0.20,  // USD tourism inflows
+  'Banks': -0.05,             // localized assets
+  'Banking': -0.05,           // legacy alias
+  'Non-Banking Financial Services': 0.0,
+  'Insurance': 0.0,
   'Real Estate': 0.05,        // dollar-linked asset values
+  'Utilities': -0.05,
   'Investment Fund': 0.0,     // NAV-based, local currency
   'General': 0.0
 };
@@ -59,7 +73,7 @@ export function getCbeMacroDiscountFactor(cbeRate: number = CBE_CORRIDOR_INTERES
  */
 export function getEffectiveCbeMacroDiscountFactor(cbeRate: number = CBE_CORRIDOR_INTEREST_RATE): number {
   const baseDiscount = getCbeMacroDiscountFactor(cbeRate);
-  return Number(Math.min(1, baseDiscount + 0.082).toFixed(3));
+  return Number(Math.min(1, baseDiscount + 0.042).toFixed(3));
 }
 
 /**
@@ -71,30 +85,44 @@ export function getRequiredReturn(cbeRate: number = CBE_CORRIDOR_INTEREST_RATE):
 }
 
 export const SECTOR_PE_MULTIPLIERS: Record<string, number> = {
-  'Pharmaceuticals': 18.0,
-  'Food & Beverage': 16.0,
-  'Telecommunications': 14.0,
-  'Construction': 12.0,
-  'Textiles & Consumer Goods': 13.0,
-  'Industrial Cables & Energy': 12.0,
-  'Oil & Gas': 10.0,
+  'Banks': 8.2,
+  'Banking': 8.2,
+  'Non-Banking Financial Services': 10.5,
+  'Insurance': 9.5,
+  'Oil & Gas': 9.5,
+  'Basic Resources': 9.5,
+  'Metals & Mining': 9.5,
+  'Fertilizers': 10.0,
   'Petrochemicals': 10.0,
-  'Metals & Mining': 9.0,
-  'Banking': 8.0,
-  'Real Estate': 11.0,
-  'Investment Fund': 10.0,
-  'Halal EGX': 13.5, // Standard baseline fallback
-  'General': 13.5
+  'Petrochemicals & Fertilizers': 10.0,
+  'Building Materials': 9.5,
+  'Construction': 10.5,
+  'Shipping & Transportation': 10.5,
+  'Real Estate': 12.5,
+  'Textiles & Consumer Goods': 10.5,
+  'Industrial Cables & Energy': 12.5,
+  'Telecommunications': 11.5,
+  'Consumer Goods': 12.0,
+  'Tourism & Leisure': 12.5,
+  'Consumer Services': 13.0,
+  'Utilities': 10.5,
+  'Food & Beverage': 15.5,
+  'Pharmaceuticals': 15.5,
+  'Healthcare': 16.5,
+  'Technology & FinTech': 20.5,
+  'Investment Fund': 9.0,
+  'Halal EGX': 11.0, // Standard baseline fallback
+  'General': 11.0
 };
 
 export function getSectorPE(sector?: string): number {
-  if (!sector) return 13.5;
+  if (!sector) return 11.0;
   for (const [key, val] of Object.entries(SECTOR_PE_MULTIPLIERS)) {
     if (sector.toLowerCase().includes(key.toLowerCase()) || key.toLowerCase().includes(sector.toLowerCase())) {
       return val;
     }
   }
-  return 13.5;
+  return 11.0;
 }
 
 export const INITIAL_STOCKS: StockMeta[] = [
@@ -119,30 +147,44 @@ export const INITIAL_STOCKS: StockMeta[] = [
 ];
 
 export const SECTOR_PB_MULTIPLIERS: Record<string, number> = {
-  'Pharmaceuticals': 3.5,
-  'Food & Beverage': 3.2,
-  'Telecommunications': 3.0,
-  'Construction': 2.8,
-  'Textiles & Consumer Goods': 2.5,
-  'Industrial Cables & Energy': 2.8,
-  'Oil & Gas': 2.2,
-  'Petrochemicals': 2.2,
-  'Metals & Mining': 2.5,
+  'Banks': 1.8,
   'Banking': 1.8,
-  'Real Estate': 2.8,
-  'Investment Fund': 1.2,
-  'Halal EGX': 2.5,
-  'General': 2.5
+  'Non-Banking Financial Services': 2.0,
+  'Insurance': 2.0,
+  'Oil & Gas': 2.0,
+  'Basic Resources': 2.5,
+  'Metals & Mining': 2.5,
+  'Fertilizers': 2.5,
+  'Petrochemicals': 2.2,
+  'Petrochemicals & Fertilizers': 2.4,
+  'Building Materials': 2.2,
+  'Construction': 2.2,
+  'Shipping & Transportation': 2.6,
+  'Real Estate': 2.2,
+  'Textiles & Consumer Goods': 2.0,
+  'Industrial Cables & Energy': 2.8,
+  'Telecommunications': 2.8,
+  'Consumer Goods': 2.6,
+  'Tourism & Leisure': 2.5,
+  'Consumer Services': 2.6,
+  'Utilities': 2.0,
+  'Food & Beverage': 3.2,
+  'Pharmaceuticals': 3.2,
+  'Healthcare': 3.5,
+  'Technology & FinTech': 4.0,
+  'Investment Fund': 1.0,
+  'Halal EGX': 2.0,
+  'General': 2.0
 };
 
 export function getSectorPB(sector?: string): number {
-  if (!sector) return 2.5;
+  if (!sector) return 2.0;
   for (const [key, val] of Object.entries(SECTOR_PB_MULTIPLIERS)) {
     if (sector.toLowerCase().includes(key.toLowerCase()) || key.toLowerCase().includes(sector.toLowerCase())) {
       return val;
     }
   }
-  return 2.5;
+  return 2.0;
 }
 
 

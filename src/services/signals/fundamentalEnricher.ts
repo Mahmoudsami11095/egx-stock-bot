@@ -245,11 +245,45 @@ export interface ResolveFundamentalsParams {
   stockasticEntry?: StockasticEntry;
   fourQEntry?: FourQuartersEntry;
   usdEgpRate?: number;
+  quoteCurrency?: 'EGP' | 'USD';
+  tvEpsIsDirectTtm?: boolean;
+  isTvLossMaking?: boolean;
+}
+
+function convertToQuoteCurrency(
+  value: number,
+  sourceCurrency: string | undefined,
+  quoteCurrency: 'EGP' | 'USD',
+  usdEgpRate: number,
+  currentPrice: number
+): number {
+  const src = String(sourceCurrency || 'EGP').toUpperCase();
+  const dst = String(quoteCurrency || 'EGP').toUpperCase();
+  if (src === 'USD' && dst === 'EGP') {
+    if (currentPrice > 50 && value < currentPrice * 0.15) {
+      return value * usdEgpRate;
+    }
+    return value;
+  }
+  if (src === 'EGP' && dst === 'USD') {
+    return usdEgpRate > 0 ? value / usdEgpRate : value;
+  }
+  return value;
+}
+
+function roundEps(val: number, currentPrice: number): number {
+  return Number(val.toFixed(currentPrice < 1 ? 3 : 2));
 }
 
 /**
  * Pure deterministic multi-source fundamental resolver.
- * Priority: Audited Override > Trailing 4Q TTM (Gemini/Mubasher) > Stockastic LTM > TradingView TTM.
+ * Priority:
+ *   0. Verified Loss-Making Guard (TradingView TTM <= 0 or recent loss)
+ *   1. Live Direct TradingView TTM (when available & positive)
+ *   2. Audited Override (non-TradingView-scrape, non-placeholder, split-consistent)
+ *   3. Trailing 4Q TTM (Gemini/Mubasher)
+ *   4. Stockastic LTM (only when TV EPS confidence is not HIGH)
+ *   5. TradingView Derived fallback
  * Backfills missing netMargin from Stockastic (netIncome / revenue * 100) when TV lacks it.
  */
 export function resolveEnrichedFundamentals(
@@ -265,6 +299,9 @@ export function resolveEnrichedFundamentals(
     stockasticEntry,
     fourQEntry,
     usdEgpRate = 50.0,
+    quoteCurrency = 'EGP',
+    tvEpsIsDirectTtm = false,
+    isTvLossMaking = false,
   } = params;
 
   const maxSaneEps = currentPrice > 0 ? currentPrice * 1.5 : Infinity;
@@ -273,31 +310,66 @@ export function resolveEnrichedFundamentals(
   let provenance = 'TradingView TTM';
   let usedStockastic = false;
 
-  // 1. Audited Override (highest priority when valid and non-placeholder)
-  if (override && isFinitePos(override.netProfit)) {
-    const isEstimated = override.source && /(Estimated|Baseline)/i.test(String(override.source));
+  // Backfill helper for missing Net Margin from Stockastic LTM
+  let netMargin = typeof tvNetMargin === 'number' && Number.isFinite(tvNetMargin) ? tvNetMargin : undefined;
+  const applyNetMarginBackfill = () => {
+    if (
+      netMargin === undefined &&
+      stockasticEntry &&
+      typeof stockasticEntry.netIncome === 'number' &&
+      Number.isFinite(stockasticEntry.netIncome) &&
+      isFinitePos(stockasticEntry.revenue)
+    ) {
+      netMargin = Number(((stockasticEntry.netIncome / stockasticEntry.revenue) * 100).toFixed(2));
+      if (!usedStockastic) {
+        provenance = `${provenance} + Stockastic Margin`;
+      }
+    }
+  };
+
+  // 0. Verified Loss-Making Guard: ignore stale positive overrides/Stockastic
+  if (isTvLossMaking) {
+    provenance = 'TradingView TTM (Loss)';
+    applyNetMarginBackfill();
+    return { eps: undefined, epsConfidence: 'LOW', netMargin, provenance };
+  }
+
+  // 1. Live Direct TradingView TTM (beats stale Aug-2026 overrides & split-broken Stockastic)
+  if (tvEpsIsDirectTtm && isFinitePos(tvEps) && tvEps < maxSaneEps) {
+    eps = roundEps(tvEps, currentPrice);
+    epsConfidence = 'HIGH';
+    provenance = 'TradingView TTM';
+  }
+
+  // 2. Audited Override (when direct TV TTM is absent)
+  if (eps === undefined && override && isFinitePos(override.netProfit)) {
+    const srcStr = String(override.source || '');
+    const isEstimatedOrTvScrape = /(Estimated|Baseline|^TradingView)/i.test(srcStr);
     const isPlaceholder =
       Number(override.totalShares) === 100_000_000 && Number(override.netProfit) === 120_000_000;
-    const shares = isFinitePos(override.totalShares) && Number(override.totalShares) !== 100_000_000
+    const ovSharesValid = isFinitePos(override.totalShares) && Number(override.totalShares) !== 100_000_000;
+    const hasSplitMismatch =
+      ovSharesValid &&
+      isFinitePos(totalShares) &&
+      Math.abs(Number(override.totalShares) - totalShares) / totalShares > 0.15;
+    const shares = ovSharesValid
       ? Number(override.totalShares)
       : (isFinitePos(totalShares) ? totalShares : undefined);
 
-    if (!isEstimated && !isPlaceholder && shares) {
+    if (!isEstimatedOrTvScrape && !isPlaceholder && !hasSplitMismatch && shares) {
       const pMonths = Number(override.periodMonths) || 12;
       const annualized = Number(override.netProfit) * (12 / pMonths);
       let candidate = annualized / shares;
-      if (override.currency === 'USD' && currentPrice > 50 && candidate < currentPrice * 0.15) {
-        candidate *= usdEgpRate;
-      }
+      candidate = convertToQuoteCurrency(candidate, override.currency, quoteCurrency, usdEgpRate, currentPrice);
       if (candidate > 0 && candidate < maxSaneEps) {
-        eps = Number(candidate.toFixed(2));
+        eps = roundEps(candidate, currentPrice);
         epsConfidence = 'HIGH';
         provenance = 'Audited Override';
       }
     }
   }
 
-  // 2. Trailing 4Q TTM (Mubasher / Gemini 4Q)
+  // 3. Trailing 4Q TTM (Mubasher / Gemini 4Q)
   if (
     eps === undefined &&
     fourQEntry &&
@@ -305,49 +377,39 @@ export function resolveEnrichedFundamentals(
     isFinitePos(fourQEntry.trailing4QSum) &&
     isFinitePos(totalShares)
   ) {
-    const candidate = fourQEntry.trailing4QSum / totalShares;
+    let candidate = fourQEntry.trailing4QSum / totalShares;
+    candidate = convertToQuoteCurrency(candidate, 'EGP', quoteCurrency, usdEgpRate, currentPrice);
     if (candidate > 0 && candidate < maxSaneEps) {
-      eps = Number(candidate.toFixed(2));
+      eps = roundEps(candidate, currentPrice);
       epsConfidence = 'HIGH';
       provenance = 'Gemini 4Q TTM';
     }
   }
 
-  // 3. Stockastic LTM
-  if (eps === undefined && stockasticEntry && isFinitePos(stockasticEntry.eps)) {
-    let candidate = stockasticEntry.eps;
-    if (stockasticEntry.currency === 'USD' && currentPrice > 50 && candidate < currentPrice * 0.15) {
-      candidate *= usdEgpRate;
-    }
+  // 4. Stockastic LTM (only when TV EPS confidence is not HIGH)
+  if (eps === undefined && tvEpsConfidence !== 'HIGH' && stockasticEntry && isFinitePos(stockasticEntry.eps)) {
+    const candidate = convertToQuoteCurrency(
+      stockasticEntry.eps,
+      stockasticEntry.currency,
+      quoteCurrency,
+      usdEgpRate,
+      currentPrice
+    );
     if (candidate > 0 && candidate < maxSaneEps) {
-      eps = Number(candidate.toFixed(2));
+      eps = roundEps(candidate, currentPrice);
       epsConfidence = 'HIGH';
       provenance = 'Stockastic LTM';
       usedStockastic = true;
     }
   }
 
-  // 4. TradingView TTM fallback
+  // 5. TradingView Derived fallback
   if (eps === undefined && isFinitePos(tvEps)) {
-    eps = Number(tvEps.toFixed(2));
+    eps = roundEps(tvEps, currentPrice);
     epsConfidence = tvEpsConfidence;
     provenance = 'TradingView TTM';
   }
 
-  // Backfill missing Net Margin from Stockastic LTM
-  let netMargin = typeof tvNetMargin === 'number' && Number.isFinite(tvNetMargin) ? tvNetMargin : undefined;
-  if (
-    netMargin === undefined &&
-    stockasticEntry &&
-    typeof stockasticEntry.netIncome === 'number' &&
-    Number.isFinite(stockasticEntry.netIncome) &&
-    isFinitePos(stockasticEntry.revenue)
-  ) {
-    netMargin = Number(((stockasticEntry.netIncome / stockasticEntry.revenue) * 100).toFixed(2));
-    if (!usedStockastic) {
-      provenance = `${provenance} + Stockastic Margin`;
-    }
-  }
-
+  applyNetMarginBackfill();
   return { eps, epsConfidence, netMargin, provenance };
 }

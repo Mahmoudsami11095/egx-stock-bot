@@ -12,6 +12,7 @@ import {
   loadStockasticLive,
   fetchMubasherFourQuartersMap,
   resolveEnrichedFundamentals,
+  resolveCanonicalSector,
   loadInvestorFlows,
   scoreNewsSnippetsSentiment,
 } from './signals';
@@ -111,7 +112,7 @@ export async function fetchGoogleSheetOverridesDF(): Promise<Record<string, any>
           const source = (row[6] || '').replace(/"/g, '').trim();
           const updatedAt = (row[7] || '').replace(/"/g, '').trim();
 
-          const isEstimated = source && /(Estimated|Baseline)/i.test(source);
+          const isEstimated = source && /(Estimated|Baseline|TradingView)/i.test(source);
           const isPlaceholderShares = totalShares === 100000000;
           const isPlaceholderProfit = netProfit === 120000000;
 
@@ -143,6 +144,8 @@ interface SmartEpsResult {
   source: string;
   confidence: 'HIGH' | 'MEDIUM' | 'LOW';
   details: string;
+  isLossMaking?: boolean;
+  isDirectTtm?: boolean;
 }
 
 function computeSmartEps(
@@ -157,12 +160,9 @@ function computeSmartEps(
   override: EarningsOverride | null,
   autoParsed: AutomatedParsedEarnings | null = null
 ): SmartEpsResult {
-  const now = Date.now() / 1000;
-  const STALE_THRESHOLD = 180 * 24 * 3600;
-
   // Tier 0: Audited Manual Override (highest priority if real financial disclosure)
   if (override) {
-    const isEstimated = override.source && /(Estimated|Baseline)/i.test(override.source);
+    const isEstimated = override.source && /(Estimated|Baseline|TradingView)/i.test(override.source);
     const isPlaceholderShares = override.totalShares === 100000000;
     const isPlaceholderProfit = override.netProfit === 120000000;
 
@@ -185,21 +185,33 @@ function computeSmartEps(
     }
   }
 
-  // Tier 1: TradingView Audited TTM EPS (verified financial numbers)
-  const earningsAge = earningsReleaseDate ? (now - earningsReleaseDate) : 0;
-  const isFresh = !earningsReleaseDate || earningsAge < STALE_THRESHOLD;
+  // Tier 1A: Verified Negative/Zero TradingView TTM EPS -> loss-making
+  if (typeof epsRaw === 'number' && Number.isFinite(epsRaw) && epsRaw <= 0) {
+    return {
+      eps: null,
+      source: 'TTM_LOSS',
+      confidence: 'LOW',
+      isLossMaking: true,
+      details: `Negative/zero TradingView TTM EPS (${epsRaw.toFixed(3)})`,
+    };
+  }
 
-  if (epsRaw && epsRaw > 0 && isFresh) {
-    return { eps: epsRaw, source: 'TTM_FRESH', confidence: 'HIGH',
-      details: `TradingView Audited TTM EPS (${epsRaw.toFixed(2)})` };
+  // Tier 1B: Live Positive TradingView TTM EPS (always direct TTM, even when release date is null on EGX)
+  if (typeof epsRaw === 'number' && Number.isFinite(epsRaw) && epsRaw > 0) {
+    return {
+      eps: epsRaw,
+      source: 'TTM_FRESH',
+      confidence: 'HIGH',
+      isDirectTtm: true,
+      details: `TradingView Audited TTM EPS (${epsRaw.toFixed(2)})`,
+    };
   }
 
   // Tier 2: Automated Live EGX News Parser (used when TradingView TTM is missing)
   if (autoParsed && autoParsed.annualizedNetProfit > 0) {
     if (totalShares && totalShares > 0) {
       const autoEps = autoParsed.annualizedNetProfit / totalShares;
-      const ttmEps = (epsRaw && epsRaw > 0) ? epsRaw :
-        (netIncomeTtm && totalShares && totalShares > 0 ? netIncomeTtm / totalShares : null);
+      const ttmEps = (netIncomeTtm && totalShares && totalShares > 0 ? netIncomeTtm / totalShares : null);
       let blendedEps = autoEps;
       if (ttmEps && ttmEps > 0) {
         blendedEps = 0.70 * autoEps + 0.30 * ttmEps;
@@ -211,59 +223,90 @@ function computeSmartEps(
     }
   }
 
-  // Tier 2: Smart Annualized
+  // Tier 3: Derived FY / Quarterly fallback when TTM EPS is null
   if (totalShares && totalShares > 0) {
-    let annualizedQtrEps: number | null = null;
-    if (netIncomeFq && netIncomeFq > 0) {
-      annualizedQtrEps = (netIncomeFq * 4) / totalShares;
+    const ttmDerivedEps = (typeof netIncomeTtm === 'number' && Number.isFinite(netIncomeTtm))
+      ? netIncomeTtm / totalShares
+      : null;
+    if (ttmDerivedEps !== null && ttmDerivedEps <= 0) {
+      return {
+        eps: null,
+        source: 'TTM_DERIVED_LOSS',
+        confidence: 'LOW',
+        isLossMaking: true,
+        details: `Negative/zero derived net_income_ttm / total_shares`,
+      };
+    }
+    if (ttmDerivedEps !== null && ttmDerivedEps > 0) {
+      return {
+        eps: ttmDerivedEps,
+        source: 'TTM_DERIVED',
+        confidence: 'HIGH',
+        isDirectTtm: true,
+        details: `Derived from net_income_ttm / total_shares`,
+      };
     }
 
-    let growthRate = 0;
-    if (netIncomeTtm && netIncomeFy && netIncomeFy > 0) {
-      growthRate = (netIncomeTtm - netIncomeFy) / Math.abs(netIncomeFy);
-      growthRate = Math.max(-0.50, Math.min(1.0, growthRate));
+    const fyEps =
+      (typeof lastAnnualEps === 'number' && Number.isFinite(lastAnnualEps) && lastAnnualEps > 0)
+        ? lastAnnualEps
+        : (typeof netIncomeFy === 'number' && Number.isFinite(netIncomeFy) && netIncomeFy > 0)
+          ? netIncomeFy / totalShares
+          : null;
+
+    const fqAnn =
+      (typeof netIncomeFq === 'number' && Number.isFinite(netIncomeFq))
+        ? (netIncomeFq * 4) / totalShares
+        : null;
+
+    // Deteriorating or currently loss-making latest fiscal quarter
+    if (fqAnn !== null && fqAnn <= 0) {
+      return {
+        eps: null,
+        source: 'FQ_LOSS',
+        confidence: 'LOW',
+        isLossMaking: true,
+        details: `Recent fiscal quarter net loss (${fqAnn.toFixed(3)} annualized/share)`,
+      };
     }
 
-    let projectedEps: number | null = null;
-    if (lastAnnualEps && lastAnnualEps > 0) {
-      projectedEps = lastAnnualEps * (1 + growthRate);
+    if (fyEps !== null && fqAnn !== null && fqAnn > 0) {
+      const blended = 0.50 * fyEps + 0.50 * fqAnn;
+      return {
+        eps: blended,
+        source: 'FY_FQ_BLEND',
+        confidence: 'MEDIUM',
+        details: `FY: ${fyEps.toFixed(2)} | FQ annualized: ${fqAnn.toFixed(2)}`,
+      };
     }
 
-    let ttmDerivedEps: number | null = null;
-    if (netIncomeTtm && netIncomeTtm > 0) {
-      ttmDerivedEps = netIncomeTtm / totalShares;
+    if (fyEps !== null) {
+      return {
+        eps: fyEps,
+        source: 'LAST_ANNUAL',
+        confidence: 'MEDIUM',
+        details: `Last completed fiscal year EPS`,
+      };
     }
 
-    if (ttmDerivedEps && ttmDerivedEps > 0) {
-      if (projectedEps && projectedEps > 0 && growthRate !== 0) {
-        const blendedEps = 0.60 * ttmDerivedEps + 0.40 * projectedEps;
-        return { eps: blendedEps, source: 'TTM_GROWTH_BLEND', confidence: 'HIGH',
-          details: `TTM: ${ttmDerivedEps.toFixed(2)} | Growth: ${(growthRate * 100).toFixed(1)}% | Blended: ${blendedEps.toFixed(2)}` };
-      }
-      return { eps: ttmDerivedEps, source: 'TTM_DERIVED', confidence: 'HIGH',
-        details: `Derived from net_income_ttm / total_shares` };
-    }
-
-    if (annualizedQtrEps && annualizedQtrEps > 0) {
-      if (lastAnnualEps && lastAnnualEps > 0) {
-        const blended = 0.50 * annualizedQtrEps + 0.50 * lastAnnualEps;
-        return { eps: blended, source: 'QTR_ANNUAL_BLEND', confidence: 'MEDIUM',
-          details: `Qtr annualized: ${annualizedQtrEps.toFixed(2)} | Last annual: ${lastAnnualEps.toFixed(2)}` };
-      }
-      return { eps: annualizedQtrEps, source: 'QTR_ANNUALIZED', confidence: 'MEDIUM',
-        details: `net_income_fq × 4 / total_shares` };
-    }
-
-    if (lastAnnualEps && lastAnnualEps > 0) {
-      return { eps: lastAnnualEps, source: 'LAST_ANNUAL', confidence: 'MEDIUM',
-        details: `Last completed fiscal year EPS` };
+    if (fqAnn !== null && fqAnn > 0) {
+      return {
+        eps: fqAnn,
+        source: 'QTR_ANNUALIZED',
+        confidence: 'LOW',
+        details: `Single quarter annualized (net_income_fq × 4 / total_shares) — low confidence`,
+      };
     }
   }
 
-  // Tier 3: Stale fallback
-  if (epsRaw && epsRaw > 0) {
-    return { eps: epsRaw, source: 'TTM_STALE', confidence: 'MEDIUM',
-      details: `TradingView TTM EPS (stale, ${Math.round(earningsAge / 86400)}d old)` };
+  // Fallback when shares are absent but lastAnnualEps is positive
+  if (typeof lastAnnualEps === 'number' && Number.isFinite(lastAnnualEps) && lastAnnualEps > 0) {
+    return {
+      eps: lastAnnualEps,
+      source: 'LAST_ANNUAL',
+      confidence: 'MEDIUM',
+      details: `Last completed fiscal year EPS`,
+    };
   }
 
   if (dpsTv && dpsTv > 0) {
@@ -636,7 +679,14 @@ export class DataFetcherService {
         'MACD.macd|1W',
         'MACD.signal|1W',
         'ATR|1W',
-        'ADX|1W'
+        'ADX|1W',
+        // Currency, shares & sector normalization columns (live-verified HTTP 200)
+        'currency',
+        'fundamental_currency_code',
+        'price_book_fq',
+        'total_shares_outstanding_fundamental',
+        'sector',
+        'industry'
       ]
     });
 
@@ -775,7 +825,14 @@ export class DataFetcherService {
                 macdWeeklyRaw,
                 macdSignalWeeklyRaw,
                 atrWeeklyRaw,
-                adxWeeklyRaw
+                adxWeeklyRaw,
+                // Currency, shares & sector normalization fields
+                currencyRaw,
+                fundCurrencyRaw,
+                _priceBookFqRaw,
+                totalSharesFundRaw,
+                tvSectorRaw,
+                tvIndustryRaw
               ] = row.d;
 
               const currentPrice = Number((closePrice || 0).toFixed(2));
@@ -786,19 +843,46 @@ export class DataFetcherService {
               const change = (currentPrice * (changePercent || 0)) / 100;
               const previousClose = currentPrice - change;
 
-              // Smart EPS Engine + Phase 2 Multi-Source Fundamental Enricher (Override > 4Q TTM > Stockastic > TV)
+              const usdEgpRate = cachedUsdEgp || 49.5;
+              const quoteCurrency: 'EGP' | 'USD' = String(currencyRaw || 'EGP').toUpperCase() === 'USD' ? 'USD' : 'EGP';
+              const fundCurrency = String(fundCurrencyRaw || 'EGP').toUpperCase() === 'USD' ? 'USD' : 'EGP';
+              const fxDivisor = (quoteCurrency === 'USD' && fundCurrency === 'EGP') ? usdEgpRate : 1;
+              const normFund = (v: unknown): number | null =>
+                typeof v === 'number' && Number.isFinite(v) ? v / fxDivisor : null;
+
+              const epsNorm = normFund(epsRaw);
+              const bvpsNorm = normFund(bvpsRaw);
+              const dpsNorm = normFund(dpsRaw);
+              const lastAnnualEpsNorm = normFund(lastAnnualEpsRaw);
+              const netIncomeNorm = normFund(netIncomeRaw);
+              const netIncomeFqNorm = normFund(netIncomeFq);
+              const netIncomeFyNorm = normFund(netIncomeFy);
+              const effectiveShares =
+                typeof totalSharesFundRaw === 'number' && Number.isFinite(totalSharesFundRaw) && totalSharesFundRaw > 0
+                  ? totalSharesFundRaw
+                  : totalSharesRaw;
+
+              const canonicalSector = resolveCanonicalSector(
+                stock.symbol,
+                stock.nameAr,
+                stock.nameEn,
+                tvSectorRaw || stock.sector,
+                tvIndustryRaw
+              );
+
+              // Smart EPS Engine + Phase 2 Multi-Source Fundamental Enricher
+              // Note: pass null override to computeSmartEps so resolveEnrichedFundamentals applies precedence once
               const symUpper = stock.symbol.toUpperCase();
               const override = earningsOverrides[symUpper] || null;
               const smartEpsResult = computeSmartEps(
-                epsRaw, netIncomeRaw, netIncomeFq, netIncomeFy,
-                lastAnnualEpsRaw, earningsReleaseDateRaw, totalSharesRaw,
-                dpsRaw, override
+                epsNorm, netIncomeNorm, netIncomeFqNorm, netIncomeFyNorm,
+                lastAnnualEpsNorm, earningsReleaseDateRaw, effectiveShares,
+                dpsNorm, null
               );
-              const usdEgpRate = cachedUsdEgp || 49.5;
               const enrichedFund = resolveEnrichedFundamentals({
                 symbol: symUpper,
                 currentPrice,
-                totalShares: totalSharesRaw,
+                totalShares: effectiveShares,
                 tvEps: smartEpsResult.eps ?? undefined,
                 tvEpsConfidence: smartEpsResult.confidence,
                 tvNetMargin: optNum(netMarginRaw, 2),
@@ -806,18 +890,32 @@ export class DataFetcherService {
                 stockasticEntry: stockasticMap[symUpper],
                 fourQEntry: fourQMap.get(symUpper),
                 usdEgpRate,
+                quoteCurrency,
+                tvEpsIsDirectTtm: smartEpsResult.isDirectTtm,
+                isTvLossMaking: smartEpsResult.isLossMaking,
               });
               const effectiveEps = enrichedFund.eps;
               const effectiveEpsConfidence = enrichedFund.epsConfidence;
 
               // Dynamic DPS & Dividend Yield resolution
-              const overrideDps = override?.dps;
-              const effectiveDps = overrideDps || dpsRaw || (divYieldVal && currentPrice > 0 ? (currentPrice * divYieldVal) / 100 : undefined);
+              const overrideDpsRaw = override?.dps;
+              const overrideDps =
+                typeof overrideDpsRaw === 'number' && Number.isFinite(overrideDpsRaw) && overrideDpsRaw > 0
+                  ? (quoteCurrency === 'USD' && String(override?.currency || 'EGP').toUpperCase() === 'EGP'
+                    ? overrideDpsRaw / usdEgpRate
+                    : overrideDpsRaw)
+                  : undefined;
+              const effectiveDps = overrideDps || dpsNorm || (divYieldVal && currentPrice > 0 ? (currentPrice * divYieldVal) / 100 : undefined);
               const effectiveDivYield = (divYieldVal && divYieldVal > 0) ? Number(divYieldVal.toFixed(2)) : (effectiveDps && currentPrice > 0 ? Number(((effectiveDps / currentPrice) * 100).toFixed(2)) : undefined);
-              const effectiveDivPerShare = effectiveDps ? Number(Number(effectiveDps).toFixed(2)) : undefined;
+              const effectiveDivPerShare = effectiveDps ? Number(Number(effectiveDps).toFixed(currentPrice < 1 ? 3 : 2)) : undefined;
 
               // Dynamic P/E Ratio resolution
-              const effectivePe = peRatioRaw ? Number(peRatioRaw.toFixed(2)) : (effectiveEps && effectiveEps > 0 ? Number((currentPrice / effectiveEps).toFixed(2)) : undefined);
+              const effectivePe =
+                typeof peRatioRaw === 'number' && Number.isFinite(peRatioRaw) && peRatioRaw > 0
+                  ? Number(peRatioRaw.toFixed(2))
+                  : (!smartEpsResult.isLossMaking && effectiveEps && effectiveEps > 0
+                    ? Number((currentPrice / effectiveEps).toFixed(2))
+                    : undefined);
 
               const quote: StockQuote = {
                 symbol: stock.symbol,
@@ -836,7 +934,8 @@ export class DataFetcherService {
                 avgVolume: Math.round(avgVolume || 0),
                 peRatio: effectivePe,
                 dividendYield: effectiveDivYield,
-                dividendPerShare: effectiveDivPerShare
+                dividendPerShare: effectiveDivPerShare,
+                currency: quoteCurrency,
               };
 
               // Structural Support / Resistance using real Classic Monthly Pivots (no forced ATR clamp!)
@@ -937,14 +1036,16 @@ export class DataFetcherService {
               const { fairValue: automatedFairValue, confidence: fairValueConfidence } =
                 computeFairValue({
                   eps: effectiveEps,
-                  bvps: bvpsRaw,
+                  bvps: bvpsNorm,
                   dps: effectiveDps,
+                  roe: optNum(roeRaw, 2),
+                  isLossMaking: smartEpsResult.isLossMaking,
                   currentPrice,
                   low52,
                   high52,
                   volRatio,
                   recommendScore,
-                  sector: stock.sector,
+                  sector: canonicalSector,
                   usdEgpRate,
                   epsConfidence: effectiveEpsConfidence,
                   symbol: stock.symbol,
@@ -1277,7 +1378,7 @@ export class DataFetcherService {
                   high52,
                   volRatio,
                   recommendScore,
-                  sector: stock.sector,
+                  sector: resolveCanonicalSector(stock.symbol, stock.nameAr, stock.nameEn, stock.sector),
                   usdEgpRate,
                   symbol: stock.symbol,
                   name: stock.nameEn,
@@ -1377,7 +1478,7 @@ export class DataFetcherService {
               high52: currentPrice * 1.25,
               volRatio: 1.0,
               recommendScore: 0,
-              sector: stock.sector,
+              sector: resolveCanonicalSector(stock.symbol, stock.nameAr, stock.nameEn, stock.sector),
               symbol: stock.symbol,
               name: stock.nameEn,
             });
@@ -1476,7 +1577,7 @@ export class DataFetcherService {
                 high52: currentPrice * 1.25,
                 volRatio: 1.0,
                 recommendScore: 0,
-                sector: stock.sector,
+                sector: resolveCanonicalSector(stock.symbol, stock.nameAr, stock.nameEn, stock.sector),
                 symbol: stock.symbol,
                 name: stock.nameEn,
               });
@@ -1545,7 +1646,7 @@ export class DataFetcherService {
                 high52: quote.fiftyTwoWeekHigh,
                 volRatio: 1.0,
                 recommendScore: null,
-                sector: stock.sector,
+                sector: resolveCanonicalSector(stock.symbol, stock.nameAr, stock.nameEn, stock.sector),
                 symbol: stock.symbol,
                 name: stock.nameEn,
               });
@@ -1622,7 +1723,7 @@ export class DataFetcherService {
                 high52: quote.fiftyTwoWeekHigh,
                 volRatio: 1.0,
                 recommendScore: null,
-                sector: stock.sector,
+                sector: resolveCanonicalSector(stock.symbol, stock.nameAr, stock.nameEn, stock.sector),
                 symbol: stock.symbol,
                 name: stock.nameEn,
               });

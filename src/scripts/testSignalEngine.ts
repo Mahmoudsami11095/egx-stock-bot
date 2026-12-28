@@ -32,6 +32,7 @@ import { buildCompositeBenchmark, runBacktestOnCandles, runPillarAblation, runWa
 import { evaluateShadowTelemetry } from '../backtest/shadowTelemetry';
 import { BenchmarkContext, Candle, SectorContext, StockQuote, TechnicalIndicators } from '../types/stock';
 import { StockMeta } from '../constants/stocks';
+import { computeFairValue, inferInstrumentType, FUND_SYMBOLS } from '../services/fairValueEngine';
 
 const sampleStock: StockMeta = {
   symbol: 'COMI',
@@ -1719,10 +1720,125 @@ async function runTests(): Promise<void> {
     assert.ok(weeklyHtml.includes('🟢 حلال'), 'Weekly summary must tag Halal stock');
   });
 
+  // 44. Fair Value overhaul: value traps, loss-making guard, USD normalization, canonical Banks & EFIH
+  await test('44. Fair Value overhaul fixes value traps, losses, USD tickers, Banks, EFIH & override precedence', () => {
+    // 44a. High-P/E low-ROE value trap (SVCE-style: px=8.66, single-quarter EPS=0.06 LOW, bvps=15.66)
+    const svce = computeFairValue({
+      symbol: 'SVCE',
+      sector: 'Building Materials',
+      currentPrice: 8.66,
+      eps: 0.06,
+      bvps: 15.66,
+      epsConfidence: 'LOW',
+      low52: 5.5,
+      high52: 11.0,
+    });
+    assert.ok(svce.fairValue < 8.66, `Expected SVCE FV < 8.66, got ${svce.fairValue}`);
+    assert.strictEqual(svce.confidence, 'LOW', `Expected SVCE confidence LOW, got ${svce.confidence}`);
+
+    // 44b. Low-ROE asset-heavy stock (LCSW-style: px=30.49, eps=1.00, bvps=51.81, roe=2.6)
+    const lcsw = computeFairValue({
+      symbol: 'LCSW',
+      sector: 'Building Materials',
+      currentPrice: 30.49,
+      eps: 1.00,
+      bvps: 51.81,
+      roe: 2.6,
+      epsConfidence: 'HIGH',
+    });
+    assert.ok(lcsw.fairValue <= 18, `Expected LCSW FV <= 18 (not +100%), got ${lcsw.fairValue}`);
+
+    // 44c. Loss-making guard ignores stale positive override and caps FV below inflated book value
+    const lossFv = computeFairValue({
+      symbol: 'EGCH',
+      sector: 'Petrochemicals & Fertilizers',
+      currentPrice: 9.48,
+      eps: null,
+      bvps: 18.45,
+      isLossMaking: true,
+    });
+    assert.ok(lossFv.fairValue < 10, `Expected loss-making EGCH FV < 10, got ${lossFv.fairValue}`);
+    assert.strictEqual(lossFv.confidence, 'MEDIUM', `Expected loss-making confidence MEDIUM, got ${lossFv.confidence}`);
+
+    const lossEnriched = resolveEnrichedFundamentals({
+      symbol: 'EGCH',
+      currentPrice: 9.48,
+      totalShares: 1_986_600_000,
+      isTvLossMaking: true,
+      override: { netProfit: 1_000_000_000, periodMonths: 12, totalShares: 1_986_600_000, source: 'Audited FY2025' },
+      stockasticEntry: { symbol: 'EGCH', eps: 2.0, currency: 'EGP' },
+    });
+    assert.strictEqual(lossEnriched.eps, undefined, 'Loss-making stock must ignore stale positive override/Stockastic EPS');
+    assert.strictEqual(lossEnriched.epsConfidence, 'LOW');
+
+    // 44d. USD-quoted stock normalizes EGP fundamentals instead of 50x explosion
+    const egbeEnriched = resolveEnrichedFundamentals({
+      symbol: 'EGBE',
+      currentPrice: 0.50,
+      quoteCurrency: 'USD',
+      usdEgpRate: 50,
+      stockasticEntry: { symbol: 'EGBE', eps: 7.93, currency: 'EGP' },
+    });
+    assert.ok(
+      egbeEnriched.eps !== undefined && egbeEnriched.eps > 0.10 && egbeEnriched.eps < 0.25,
+      `Expected EGBE normalized USD EPS in (0.10, 0.25), got ${egbeEnriched.eps}`
+    );
+
+    // 44e. Canonical 'Banks' maps to BANK and produces realistic COMI Fair Value
+    assert.strictEqual(inferInstrumentType('COMI', 'Banks'), 'BANK');
+    const comiFv = computeFairValue({
+      symbol: 'COMI',
+      sector: 'Banks',
+      currentPrice: 127,
+      eps: 20.12,
+      bvps: 75.89,
+      roe: 29.2,
+      epsConfidence: 'HIGH',
+    });
+    assert.ok(
+      comiFv.fairValue >= 125 && comiFv.fairValue <= 160,
+      `Expected COMI FV in [125, 160], got ${comiFv.fairValue}`
+    );
+    assert.strictEqual(comiFv.confidence, 'HIGH');
+
+    // 44f. EFIH is FinTech EQUITY, not FUND
+    assert.strictEqual(FUND_SYMBOLS.has('EFIH'), false);
+    assert.strictEqual(inferInstrumentType('EFIH', 'Technology & FinTech'), 'EQUITY');
+
+    // 44g. Direct live TV TTM beats stale pre-split override and stale Stockastic
+    const orhdEnriched = resolveEnrichedFundamentals({
+      symbol: 'ORHD',
+      currentPrice: 10.1,
+      totalShares: 3_650_100_000,
+      tvEps: 1.59,
+      tvEpsConfidence: 'HIGH',
+      tvEpsIsDirectTtm: true,
+      override: { netProfit: 5_200_000_000, periodMonths: 12, totalShares: 1_130_500_000, source: 'Audited Old' },
+      stockasticEntry: { symbol: 'ORHD', eps: 4.75, currency: 'EGP' },
+    });
+    assert.strictEqual(orhdEnriched.eps, 1.59);
+    assert.strictEqual(orhdEnriched.provenance, 'TradingView TTM');
+
+    // 44h. SignalDetector canonicalizes 'Halal EGX' -> 'Banks' so COMI is exempt from debtToEquity penalty
+    const comiAnalysis = detector.analyzeStockWithIndicators(
+      { symbol: 'COMI', yahooSymbol: 'COMI.CA', nameEn: 'CIB', nameAr: 'التجاري الدولي', sector: 'Halal EGX' },
+      makeQuote({ symbol: 'COMI', currentPrice: 127 }),
+      makeIndicators({ roe: 29, netMargin: 45, debtToEquity: 8.5, revenueGrowthYoy: 25, freeCashFlowTtm: 1e10 }),
+      comiFv.fairValue,
+      'HIGH',
+      'BULLISH'
+    );
+    const comiFund = comiAnalysis.pillarBreakdown!.fundamentalValuation;
+    assert.ok(
+      !comiFund.missing.includes('debtToEquity') && (comiFund.score ?? 0) > 20,
+      `Expected COMI canonical Banks D/E exemption & positive fundamental score, got ${comiFund.score}`
+    );
+  });
+
   if (prevVercel === undefined) delete process.env.VERCEL;
   else process.env.VERCEL = prevVercel;
 
-  console.log(`\n🎉 All ${passed}/43 Signal Engine unit tests passed!`);
+  console.log(`\n🎉 All ${passed}/44 Signal Engine unit tests passed!`);
 }
 
 runTests().catch((err) => {

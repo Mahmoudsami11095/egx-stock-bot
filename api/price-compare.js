@@ -303,7 +303,8 @@ function fetchTradingView() {
         'dividend_yield_recent', 'return_on_equity',
         'net_income', 'net_margin', 'operating_margin', 'total_revenue', 'gross_profit',
         'Recommend.All', 'RSI', 'MACD.macd', 'MACD.signal', 'EMA20', 'EMA50', 'EMA200',
-        'earnings_release_date'
+        'earnings_release_date',
+        'currency', 'fundamental_currency_code', 'total_shares_outstanding_fundamental'
       ]
     });
 
@@ -952,7 +953,7 @@ function fetchGeminiEarnings() {
             const periodMonths = parseInt((row[3] || '').replace(/"/g, '').trim(), 10) || 12;
             const source = (row[6] || '').replace(/"/g, '').trim() || 'Gemini AI Verified Filing';
 
-            if (sym && !isNaN(profit) && profit > 0 && !map.has(sym)) {
+            if (sym && !isNaN(profit) && profit > 0 && !/(Estimated|Baseline|TradingView)/i.test(source) && !map.has(sym)) {
               const factor = 12 / periodMonths;
               const annualized = Number((profit * factor).toFixed(2));
               let periodLabel = 'سنوي كامل (مدقق)';
@@ -1157,11 +1158,20 @@ module.exports = async (req, res) => {
         eps, pe, pb, bvps, dy, roe,
         netIncome, netMargin, operatingMargin, totalRevenue, grossProfit,
         recommendAll, rsi, macd, macdSignal, ema20, ema50, ema200,
-        earningsReleaseDate
+        earningsReleaseDate,
+        cur, fcur, shFund
       ] = item.d;
 
+      const TV_USD_EGP_RATE = 50.0;
+      const quoteCur = String(cur || 'EGP').toUpperCase();
+      const fundCur = String(fcur || 'EGP').toUpperCase();
+      const fxDiv = (quoteCur === 'USD' && fundCur === 'EGP') ? TV_USD_EGP_RATE : 1;
+      const epsNorm = (typeof eps === 'number' && !isNaN(eps)) ? eps / fxDiv : undefined;
+      const bvpsNorm = (typeof bvps === 'number' && !isNaN(bvps) && bvps > 0) ? bvps / fxDiv : undefined;
+      const netIncomeNorm = (typeof netIncome === 'number' && !isNaN(netIncome)) ? netIncome / fxDiv : undefined;
+
       const detailed = tvDetailedMap?.get(sym);
-      const effectiveNetIncome = (typeof netIncome === 'number' && !isNaN(netIncome)) ? netIncome : detailed?.netIncome;
+      const effectiveNetIncome = (netIncomeNorm !== undefined) ? netIncomeNorm : (detailed?.netIncome !== undefined ? detailed.netIncome / fxDiv : undefined);
       const releaseYear = (typeof earningsReleaseDate === 'number' && earningsReleaseDate > 0) ? new Date(earningsReleaseDate * 1000).getFullYear() : undefined;
       const defaultTvPeriod = releaseYear ? `سنوي كامل ${releaseYear}` : (typeof netIncome === 'number' && !isNaN(netIncome) ? 'سنوي كامل' : undefined);
       const effectivePeriod = detailed?.netIncomePeriod || defaultTvPeriod;
@@ -1172,16 +1182,18 @@ module.exports = async (req, res) => {
       if (typeof close === 'number' && close > 0) {
         tvMap.set(sym, {
           price: Number(close.toFixed(2)),
+          currency: quoteCur,
+          shares: (typeof shFund === 'number' && shFund > 0) ? shFund : undefined,
           change: Number((changeAbs || 0).toFixed(2)),
           changePercent: Number((changePercent || 0).toFixed(2)),
           volume: volume || 0,
           dayHigh: Number((high || close).toFixed(2)),
           dayLow: Number((low || close).toFixed(2)),
           open: Number((open || close).toFixed(2)),
-          eps: (typeof eps === 'number' && !isNaN(eps)) ? Number(eps.toFixed(2)) : undefined,
+          eps: epsNorm !== undefined ? Number(epsNorm.toFixed(close < 1 ? 3 : 2)) : undefined,
           pe: (typeof pe === 'number' && !isNaN(pe) && pe > 0) ? Number(pe.toFixed(2)) : undefined,
           pb: (typeof pb === 'number' && !isNaN(pb) && pb > 0) ? Number(pb.toFixed(2)) : undefined,
-          bvps: (typeof bvps === 'number' && !isNaN(bvps) && bvps > 0) ? Number(bvps.toFixed(2)) : (pb && pb > 0 ? Number((close / pb).toFixed(2)) : undefined),
+          bvps: bvpsNorm !== undefined ? Number(bvpsNorm.toFixed(close < 1 ? 3 : 2)) : (pb && pb > 0 ? Number((close / pb).toFixed(close < 1 ? 3 : 2)) : undefined),
           dy: effectiveDy,
           roe: (typeof roe === 'number' && !isNaN(roe)) ? Number(roe.toFixed(2)) : undefined,
           netIncome: effectiveNetIncome,
@@ -1316,7 +1328,7 @@ module.exports = async (req, res) => {
       const validPbFv = [];
       const validUpsides = [];
 
-      let sharesCount = stockasticFin?.sharesCount;
+      let sharesCount = tvInfo?.shares || stockasticFin?.sharesCount;
       if (!sharesCount && stockasticFin?.netIncome && stockasticFin?.eps && stockasticFin.eps > 0) {
         sharesCount = Math.round(stockasticFin.netIncome / stockasticFin.eps);
       }

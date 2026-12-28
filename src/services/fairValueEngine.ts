@@ -3,7 +3,7 @@
  *
  * Models (priority cascade when blending is not applicable):
  *   A) EPS × dynamic sector P/E
- *   B) BVPS × dynamic sector P/B
+ *   B) BVPS × ROE-justified P/B
  *   C) DPS / required return (DDM)
  *   D) Fibonacci 52-week structural estimate
  *
@@ -12,7 +12,9 @@
  *   - Consensus Growth Modifier from analyst recommendation score
  *   - FX Devaluation Adjustment based on sector FX sensitivity
  *
- * Safety guardrails: Fair Value ∈ [0.75 × P_current, 2.00 × P_current]
+ * Safety guardrails:
+ *   - Fundamental models: Fair Value ∈ [0.40 × P_current, 1.85 × P_current]
+ *   - Structural fallback: Fair Value ∈ [0.60 × P_current, 1.45 × P_current]
  */
 
 import {
@@ -26,7 +28,7 @@ import {
   getRequiredReturn,
 } from '../constants/stocks';
 
-export const FUND_SYMBOLS = new Set(['EGREF', 'BTFH', 'ACAP', 'CCAP', 'ASPI', 'EFIH', 'BINV']);
+export const FUND_SYMBOLS = new Set(['EGREF', 'EGX30ETF']);
 
 export interface FairValueResult {
   fairValue: number;
@@ -37,6 +39,8 @@ export interface FairValueParams {
   eps?: number | null;
   bvps?: number | null;
   dps?: number | null;
+  roe?: number | null;
+  isLossMaking?: boolean;
   currentPrice: number;
   low52?: number;
   high52?: number;
@@ -111,11 +115,11 @@ export function matchSectorKey(sector?: string, map: Record<string, number> = SE
 }
 
 export function getSectorPE(sector?: string): number {
-  return matchSectorKey(sector, SECTOR_PE_MULTIPLIERS) ?? 13.5;
+  return matchSectorKey(sector, SECTOR_PE_MULTIPLIERS) ?? 11.0;
 }
 
 export function getSectorPB(sector?: string): number {
-  return matchSectorKey(sector, SECTOR_PB_MULTIPLIERS) ?? 2.5;
+  return matchSectorKey(sector, SECTOR_PB_MULTIPLIERS) ?? 2.0;
 }
 
 export function getStockFxSensitivity(sector?: string): number {
@@ -157,23 +161,32 @@ export function inferInstrumentType(symbol: string, sector?: string, name: strin
     return 'FUND';
   }
   if (sector === 'Real Estate' || /real estate|reit|عقار/i.test(text)) return 'REAL_ESTATE';
-  if (sector === 'Banking' || /\bbank\b|مصرف/i.test(text)) return 'BANK';
+  if (sector === 'Banks' || sector === 'Banking' || /\bbanks?\b|مصرف|بنك/i.test(text)) return 'BANK';
   return 'EQUITY';
 }
 
-export function blendPePb(fvPe: number, fvPb: number, instrumentType: InstrumentType): { value: number; confidence: 'HIGH' | 'MEDIUM' | 'LOW' } {
+export function blendPePb(
+  fvPe: number,
+  fvPb: number,
+  instrumentType: InstrumentType,
+  epsConfidence: 'HIGH' | 'MEDIUM' | 'LOW' = 'HIGH'
+): { value: number; confidence: 'HIGH' | 'MEDIUM' | 'LOW' } {
   if (instrumentType === 'FUND') {
     return { value: 0.15 * fvPe + 0.85 * fvPb, confidence: 'MEDIUM' };
   }
   if (instrumentType === 'REAL_ESTATE') {
-    return { value: 0.35 * fvPe + 0.65 * fvPb, confidence: 'HIGH' };
+    return { value: 0.45 * fvPe + 0.55 * fvPb, confidence: epsConfidence };
   }
   if (instrumentType === 'BANK') {
-    return { value: 0.40 * fvPe + 0.60 * fvPb, confidence: 'HIGH' };
+    return { value: 0.50 * fvPe + 0.50 * fvPb, confidence: epsConfidence };
   }
-  if (fvPe > fvPb * 1.5) return { value: 0.90 * fvPe + 0.10 * fvPb, confidence: 'HIGH' };
-  if (fvPe > fvPb * 1.2) return { value: 0.75 * fvPe + 0.25 * fvPb, confidence: 'HIGH' };
-  return { value: 0.50 * fvPe + 0.50 * fvPb, confidence: 'HIGH' };
+  if (fvPe > fvPb * 1.5) return { value: 0.85 * fvPe + 0.15 * fvPb, confidence: epsConfidence };
+  if (fvPb > fvPe * 1.5) return { value: 0.70 * fvPe + 0.30 * fvPb, confidence: epsConfidence };
+  return { value: 0.60 * fvPe + 0.40 * fvPb, confidence: epsConfidence };
+}
+
+function roundPrice(val: number, refPrice: number): number {
+  return Number(val.toFixed(refPrice < 1 ? 3 : 2));
 }
 
 /**
@@ -189,6 +202,8 @@ export function computeFairValue(params: FairValueParams): FairValueResult {
     eps,
     bvps,
     dps,
+    roe,
+    isLossMaking = false,
     currentPrice,
     low52,
     high52,
@@ -213,7 +228,7 @@ export function computeFairValue(params: FairValueParams): FairValueResult {
     low52Norm = currentPrice * 0.75;
   }
   if (!isValidPositiveNumber(high52Norm)) {
-    high52Norm = currentPrice * 2.0;
+    high52Norm = currentPrice * 1.40;
   }
   if (high52Norm < low52Norm) {
     // Swap to normalize inverted bounds instead of producing a nonsense midpoint
@@ -241,29 +256,74 @@ export function computeFairValue(params: FairValueParams): FairValueResult {
   let fvPe: number | null = null;
   let fvPb: number | null = null;
 
-  if (isValidPositiveNumber(eps)) {
+  if (!isLossMaking && isValidPositiveNumber(eps)) {
     const dynamicPE = baseSectorPE * consensusGrowthModifier * macroForFundamentals * fxDevaluationAdjustment;
     fvPe = eps * dynamicPE;
   }
 
-  if (isValidPositiveNumber(bvps)) {
-    const dynamicPB = baseSectorPB * consensusGrowthModifier * macroForFundamentals * fxDevaluationAdjustment;
-    fvPb = bvps * dynamicPB;
+  // Effective ROE for justified P/B multiple
+  let effRoe: number | null = typeof roe === 'number' && Number.isFinite(roe) ? roe : null;
+  if (effRoe === null && !isLossMaking && isValidPositiveNumber(eps) && isValidPositiveNumber(bvps)) {
+    effRoe = (eps / bvps) * 100;
   }
+
+  const roeBenchmark = Math.max(14, CBE_CORRIDOR_INTEREST_RATE * 100 * 0.59); // ~16.1% at 27.25% CBE
+
+  if (isValidPositiveNumber(bvps)) {
+    let pbMult: number;
+    if (isLossMaking) {
+      pbMult = Math.min(baseSectorPB * 0.30, 0.55);
+    } else if (effRoe !== null) {
+      const roeJustified = Math.max(0.35, Math.min(baseSectorPB * 1.45, effRoe / roeBenchmark));
+      if (instrumentType === 'REAL_ESTATE') {
+        pbMult = Math.max(0.50, Math.min(baseSectorPB * 1.35, 0.55 * roeJustified + 0.45 * Math.min(baseSectorPB, 1.85)));
+      } else {
+        pbMult = roeJustified;
+      }
+    } else {
+      // Missing EPS & ROE: conservative book multiple
+      pbMult = Math.min(baseSectorPB * 0.70, 1.40);
+    }
+    fvPb = bvps * pbMult * consensusGrowthModifier * macroForFundamentals * fxDevaluationAdjustment;
+  }
+
+  const volWeight = Math.min(Math.max(Number(volRatio) || 1, 0), 2.0);
+  const structMid =
+    (low52Norm + 0.55 * (high52Norm - low52Norm)) *
+    (0.90 + 0.10 * volWeight) *
+    consensusGrowthModifier;
 
   let fairValueRaw: number | null = null;
   let confidence: 'HIGH' | 'MEDIUM' | 'LOW' = 'LOW';
 
   if (fvPe && fvPb) {
-    const blended = blendPePb(fvPe, fvPb, instrumentType);
+    const blended = blendPePb(fvPe, fvPb, instrumentType, epsConfidence);
     fairValueRaw = blended.value;
     confidence = blended.confidence;
+
+    // Downgrade confidence when P/E and P/B models strongly disagree (except asset-light high-ROE compounders)
+    const ratio = Math.max(fvPe, fvPb) / Math.min(fvPe, fvPb);
+    const isAssetLightHighRoe = fvPe > fvPb && effRoe !== null && effRoe >= 25;
+    if (ratio > 3.0 && !isAssetLightHighRoe) {
+      confidence = confidence === 'HIGH' ? 'MEDIUM' : 'LOW';
+    }
+    if (isValidPositiveNumber(eps) && currentPrice / eps < 1.5 && confidence === 'HIGH') {
+      confidence = 'MEDIUM';
+    }
   } else if (fvPe) {
     fairValueRaw = fvPe;
-    confidence = isHighConfidence ? 'HIGH' : 'MEDIUM';
+    confidence = epsConfidence;
+    if (isValidPositiveNumber(eps) && currentPrice / eps < 1.5 && confidence === 'HIGH') {
+      confidence = 'MEDIUM';
+    }
   } else if (fvPb) {
-    fairValueRaw = fvPb;
-    confidence = 'MEDIUM';
+    if (isLossMaking || effRoe !== null) {
+      fairValueRaw = fvPb;
+      confidence = 'MEDIUM';
+    } else {
+      fairValueRaw = 0.50 * fvPb + 0.50 * structMid;
+      confidence = 'LOW';
+    }
   } else if (isValidPositiveNumber(dps)) {
     const requiredReturn = getRequiredReturn();
     fairValueRaw = (dps / requiredReturn) * consensusGrowthModifier * macroDiscount * fxDevaluationAdjustment;
@@ -271,20 +331,14 @@ export function computeFairValue(params: FairValueParams): FairValueResult {
   }
 
   if (fairValueRaw && isValidPositiveNumber(fairValueRaw)) {
-    const clamped = Math.max(currentPrice * 0.75, Math.min(currentPrice * 2.00, fairValueRaw));
-    return { fairValue: Number(clamped.toFixed(2)), confidence };
+    const clamped = Math.max(currentPrice * 0.40, Math.min(currentPrice * 1.85, fairValueRaw));
+    return { fairValue: roundPrice(clamped, currentPrice), confidence };
   }
 
   // ─── Model D fallback: Fibonacci structural estimate ──────────────────
-  const rangeMidpoint = low52Norm + 0.618 * (high52Norm - low52Norm);
-  const volWeight = Math.min(Math.max(Number(volRatio) || 1, 0), 2.0);
-  const scoreFactor = 1 + clampedScore * 0.1;
-  let estVal = rangeMidpoint * (0.85 + 0.15 * volWeight) * scoreFactor * macroDiscount * fxDevaluationAdjustment;
-  if (scoreFactor >= 1) {
-    estVal = Math.max(estVal, currentPrice * scoreFactor);
-  }
-  const clampedFallback = Math.max(currentPrice * 0.75, Math.min(currentPrice * 2.00, estVal));
-  return { fairValue: Number(clampedFallback.toFixed(2)), confidence: 'LOW' };
+  const estVal = structMid * macroDiscount * fxDevaluationAdjustment;
+  const clampedFallback = Math.max(currentPrice * 0.60, Math.min(currentPrice * 1.45, estVal));
+  return { fairValue: roundPrice(clampedFallback, currentPrice), confidence: 'LOW' };
 }
 
 // Re-export constants and utilities for downstream consumers

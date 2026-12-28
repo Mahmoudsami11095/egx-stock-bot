@@ -36,7 +36,7 @@
       "name": "Misr Fertilizers Production Company (MOPCO)",
       "netProfit": 14200000000,
       "periodMonths": 12,
-      "totalShares": 2079150000,
+      "totalShares": 2868100000,
       "dps": 2,
       "source": "Audited Financial Statement FY2025 - MOPCO",
       "updatedAt": "2026-08-15"
@@ -45,11 +45,11 @@
       "symbol": "ABUK",
       "name": "Abu Qir Fertilizers",
       "netProfit": 10011519905,
-      "periodMonths": 6,
+      "periodMonths": 12,
       "totalShares": 1261875000,
       "dps": 3,
-      "source": "Audited Financial Statement H1 2026 - Abu Qir Fertilizers (10.01B EGP announced Aug 2026)",
-      "updatedAt": "2026-08-17"
+      "source": "Audited Financial Statement FY2025/26 - Abu Qir Fertilizers (10.01B EGP 12M audited net profit)",
+      "updatedAt": "2026-12-28"
     },
     "TMGH": {
       "symbol": "TMGH",

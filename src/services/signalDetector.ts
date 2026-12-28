@@ -112,6 +112,7 @@ export class SignalDetectorService {
     const canonicalSectorKey =
       benchmarkContext?.stockSectors?.[stock.symbol.toUpperCase()] ||
       resolveCanonicalSector(stock.symbol, stock.nameAr, stock.nameEn, stock.sector);
+    const canonicalStock: StockMeta = { ...stock, sector: canonicalSectorKey };
     const sectorContext = benchmarkContext?.sectors?.[canonicalSectorKey];
     const marketBreadthPercent = benchmarkContext?.marketBreadthAbove50Percent;
     const catalystStatus = evaluateCatalystStatus(stock.symbol);
@@ -129,14 +130,14 @@ export class SignalDetectorService {
       sectorContext
     );
     const fundamentalValuation = scoreFundamentalValuation(
-      stock,
+      canonicalStock,
       quote,
       indicators,
       fairValue,
       fairValueConfidence
     );
     const macroContext = scoreMacroContext(
-      stock,
+      canonicalStock,
       marketRegime,
       usdEgpRate,
       marketBreadthPercent,
@@ -263,7 +264,7 @@ export class SignalDetectorService {
       reasons.push(`السهم يتحرك في نطاق تجميعي حول ${price} ج.م.`);
     }
 
-    const fxSensitivity = getStockFxSensitivity(stock.sector);
+    const fxSensitivity = getStockFxSensitivity(canonicalSectorKey);
     const devaluationPct = Math.max(0, (usdEgpRate - BASE_USD_EGP_RATE) / BASE_USD_EGP_RATE);
     const devaluationAdjustment = Number((1 + fxSensitivity * devaluationPct).toFixed(3));
 
