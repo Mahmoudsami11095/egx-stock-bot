@@ -278,6 +278,8 @@ export class SignalDetectorService {
       activeVetoes,
       openingRange: benchmarkContext?.openingRanges?.[stock.symbol.toUpperCase()],
       mainSignalScore: signalScore,
+      trendStructureScore: trendStructure.score,
+      marketBreadthPercent,
       now: evalTime,
     });
 

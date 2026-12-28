@@ -1555,10 +1555,134 @@ async function runTests(): Promise<void> {
     fs.unlinkSync(tmpFile);
   });
 
+  // 42. Forensic intraday accuracy guards (AJWA / SCEM / SVCE post-mortem)
+  await test('42. Intraday guards enforce 30m cooldown, stale-quote block, pure technical HTF, RSI15m/MA resistance, breadth Risk-Off, and ATR guards', () => {
+    const t1020 = new Date('2026-12-28T08:20:00Z'); // 10:20 Cairo (inside 30m cooldown)
+    const t1030 = new Date('2026-12-28T08:30:00Z'); // 10:30 Cairo (cooldown ended)
+    const mid = new Date('2026-12-28T09:30:00Z');   // 11:30 Cairo
+    assert.strictEqual(isEgxOpeningCooldown(t1020), true, '10:20 Cairo must be inside 30m cooldown');
+    assert.strictEqual(isEgxOpeningCooldown(t1030), false, '10:30 Cairo must exit 30m cooldown');
+
+    // Stale zero-range quote inside early session
+    const staleQuote = computeIntradayRecommendation({
+      quote: makeQuote({ currentPrice: 310, previousClose: 307, dayHigh: 310, dayLow: 310, changePercent: 1.0, avgVolume: 200_000 }),
+      indicators: makeIndicators({ rsi: 59, rsi15m: 62, macd15m: 0.3, macdSignal15m: 0.1, ema20: 301, ema20_15m: 309, ema20_60m: 307, vwap: 308, volumeRatio: 0.5, atr: 6 }),
+      marketRegime: 'NEUTRAL',
+      sectorLiquidityScore: 50,
+      activeVetoes: [],
+      mainSignalScore: 35,
+      trendStructureScore: 30,
+      now: t1030,
+    });
+    assert.strictEqual(staleQuote.intradaySignal, 'NEUTRAL');
+    assert.ok(staleQuote.intradayReasons.some((r) => r.includes('نطاق صفري')));
+
+    // SCEM-style falling knife (high mainSignalScore from Fair Value must NOT mask bearish trend/EMA20/RSI)
+    const fallingKnife = computeIntradayRecommendation({
+      quote: makeQuote({ currentPrice: 82.5, previousClose: 81.5, dayHigh: 83.2, dayLow: 81.5, changePercent: 1.2, avgVolume: 400_000 }),
+      indicators: makeIndicators({ rsi: 28.4, rsi15m: 62, macd15m: 0.2, macdSignal15m: 0.1, ema20: 86.75, ema50: 89.45, ema20_15m: 82, ema20_60m: 81.5, vwap: 81.8, volumeRatio: 0.7, atr: 3.0 }),
+      marketRegime: 'NEUTRAL',
+      sectorLiquidityScore: 50,
+      activeVetoes: [],
+      mainSignalScore: 25,
+      trendStructureScore: -25,
+      now: mid,
+    });
+    assert.strictEqual(fallingKnife.intradaySignal, 'NEUTRAL');
+    assert.ok(fallingKnife.intradayReasons.some((r) => r.includes('السكين الساقط')));
+
+    // SVCE-style overbought RSI 15m (77.1)
+    const overbought15m = computeIntradayRecommendation({
+      quote: makeQuote({ currentPrice: 8.8, previousClose: 8.5, dayHigh: 8.95, dayLow: 8.5, changePercent: 3.5, avgVolume: 4_000_000 }),
+      indicators: makeIndicators({ rsi: 53, rsi15m: 77.1, macd15m: 0.08, macdSignal15m: 0.05, ema20: 8.56, ema50: 8.1, sma200: 7.9, ema20_15m: 8.67, ema20_60m: 8.53, vwap: 8.73, volumeRatio: 0.9, atr: 0.3 }),
+      marketRegime: 'NEUTRAL',
+      sectorLiquidityScore: 55,
+      activeVetoes: [],
+      mainSignalScore: 36,
+      trendStructureScore: 25,
+      now: mid,
+    });
+    assert.strictEqual(overbought15m.intradaySignal, 'NEUTRAL');
+    assert.ok(overbought15m.intradayReasons.some((r) => r.includes('RSI 15m')));
+
+    // SVCE-style overhead EMA50 (8.89 = +1.0% above 8.80, blocking TP1)
+    const overheadMa = computeIntradayRecommendation({
+      quote: makeQuote({ currentPrice: 8.8, previousClose: 8.5, dayHigh: 8.95, dayLow: 8.5, changePercent: 3.5, avgVolume: 4_000_000 }),
+      indicators: makeIndicators({ rsi: 53, rsi15m: 65, macd15m: 0.08, macdSignal15m: 0.05, ema20: 8.56, ema50: 8.89, sma200: 9.5, ema20_15m: 8.67, ema20_60m: 8.53, vwap: 8.73, volumeRatio: 0.9, atr: 0.3 }),
+      marketRegime: 'NEUTRAL',
+      sectorLiquidityScore: 55,
+      activeVetoes: [],
+      mainSignalScore: 36,
+      trendStructureScore: 25,
+      now: mid,
+    });
+    assert.strictEqual(overheadMa.intradaySignal, 'NEUTRAL');
+    assert.ok(overheadMa.intradayReasons.some((r) => r.includes('مقاومة متوسط يومي')));
+
+    // Weak market breadth (24%) enforces effective Risk-Off cutoff (2.5)
+    const weakBreadth = computeIntradayRecommendation({
+      quote: makeQuote({ currentPrice: 100, previousClose: 99, dayHigh: 101, dayLow: 98.5, changePercent: 1.0 }),
+      indicators: makeIndicators({ rsi: 55, rsi15m: undefined, macd: undefined, macd15m: -0.1, macdSignal15m: 0.1, volumeRatio: 0.55, vwap: 99 }),
+      marketRegime: 'NEUTRAL',
+      sectorLiquidityScore: null,
+      activeVetoes: [],
+      mainSignalScore: 40,
+      trendStructureScore: 30,
+      marketBreadthPercent: 24,
+      now: mid,
+    });
+    assert.strictEqual(weakBreadth.intradayScore, 2.0);
+    assert.strictEqual(weakBreadth.intradaySignal, 'NEUTRAL', 'Score 2.0 must stay NEUTRAL when marketBreadth < 35%');
+    assert.ok(weakBreadth.intradayReasons.some((r) => r.includes('ضعف اتساع السوق')));
+
+    // DISTRIBUTION sector with weak breadth (13%) blocked
+    const distSector = computeIntradayRecommendation({
+      quote: makeQuote({ currentPrice: 100, previousClose: 98.5, dayHigh: 100.8, dayLow: 98.5, changePercent: 1.5, avgVolume: 500_000 }),
+      indicators: makeIndicators({ rsi: 55, rsi15m: 62, macd15m: 0.2, macdSignal15m: 0.1, ema20: 97, ema50: 93, sma200: 84, ema20_15m: 99.4, ema20_60m: 98.8, vwap: 99, volumeRatio: 0.7, atr: 2.5 }),
+      marketRegime: 'NEUTRAL',
+      sectorLiquidityScore: 55,
+      sectorContext: { sectorKey: 'Building Materials', nameAr: 'مواد البناء والأسمنت', rotationPhase: 'DISTRIBUTION', rotationScore: 25, breadthAboveEma50Percent: 13, liquiditySharePercent: 10, avgVolumeSurge: 1.1, inflowRank: 4, totalSectors: 24 },
+      activeVetoes: [],
+      mainSignalScore: 40,
+      trendStructureScore: 30,
+      now: mid,
+    });
+    assert.strictEqual(distSector.intradaySignal, 'NEUTRAL');
+    assert.ok(distSector.intradayReasons.some((r) => r.includes('تصريف واتساع ضعيف')));
+
+    // Extreme daily ATR% (> 4.2%) blocked
+    const extremeAtr = computeIntradayRecommendation({
+      quote: makeQuote({ currentPrice: 100, previousClose: 98.5, dayHigh: 100.8, dayLow: 98.5, changePercent: 1.5, avgVolume: 500_000 }),
+      indicators: makeIndicators({ rsi: 55, rsi15m: 62, macd15m: 0.2, macdSignal15m: 0.1, ema20: 97, ema50: 93, sma200: 84, ema20_15m: 99.4, ema20_60m: 98.8, vwap: 99, volumeRatio: 0.7, atr: 5.0 }),
+      marketRegime: 'NEUTRAL',
+      sectorLiquidityScore: 55,
+      activeVetoes: [],
+      mainSignalScore: 40,
+      trendStructureScore: 30,
+      now: mid,
+    });
+    assert.strictEqual(extremeAtr.intradaySignal, 'NEUTRAL');
+    assert.ok(extremeAtr.intradayReasons.some((r) => r.includes('تذبذب يومي مرتفع')));
+
+    // Daily ATR-aware stop widens stop to >= 0.5 * ATR (3.6 * 0.5 = 1.8%)
+    const volStop = computeIntradayRecommendation({
+      quote: makeQuote({ currentPrice: 100, previousClose: 98.5, dayHigh: 100.8, dayLow: 98.5, changePercent: 1.5, avgVolume: 500_000 }),
+      indicators: makeIndicators({ rsi: 55, rsi15m: 62, macd15m: 0.2, macdSignal15m: 0.1, ema20: 97, ema50: 93, sma200: 84, ema20_15m: 99.4, ema20_60m: 98.8, vwap: 99, volumeRatio: 0.7, atr: 3.6, atr15m: 0.4 }),
+      marketRegime: 'BULLISH',
+      sectorLiquidityScore: 55,
+      activeVetoes: [],
+      mainSignalScore: 40,
+      trendStructureScore: 30,
+      now: mid,
+    });
+    const slPct = ((100 - volStop.intradayStopLoss) / 100) * 100;
+    assert.ok(slPct >= 1.79 && slPct <= 2.51, `Expected daily ATR-aware stop >= 1.8%, got ${slPct.toFixed(2)}%`);
+  });
+
   if (prevVercel === undefined) delete process.env.VERCEL;
   else process.env.VERCEL = prevVercel;
 
-  console.log(`\n🎉 All ${passed}/41 Signal Engine unit tests passed!`);
+  console.log(`\n🎉 All ${passed}/42 Signal Engine unit tests passed!`);
 }
 
 runTests().catch((err) => {

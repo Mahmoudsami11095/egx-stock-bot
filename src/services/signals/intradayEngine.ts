@@ -6,7 +6,12 @@ import {
   StockQuote,
   TechnicalIndicators,
 } from '../../types/stock';
-import { getEgxSessionProgress, isEgxLateSessionCutoff, isEgxOpeningCooldown } from './egxCalendar';
+import {
+  getEgxSessionProgress,
+  isEgxLateSessionCutoff,
+  isEgxMarketOpen,
+  isEgxOpeningCooldown,
+} from './egxCalendar';
 import { clamp } from './factors';
 
 export interface IntradayEngineInput {
@@ -18,6 +23,8 @@ export interface IntradayEngineInput {
   activeVetoes: string[];
   openingRange?: { high: number; low: number };
   mainSignalScore?: number;
+  trendStructureScore?: number | null;
+  marketBreadthPercent?: number;
   now?: Date;
 }
 
@@ -56,6 +63,8 @@ export function computeIntradayRecommendation(
     activeVetoes,
     openingRange,
     mainSignalScore,
+    trendStructureScore,
+    marketBreadthPercent,
     now = new Date(),
   } = input;
 
@@ -75,6 +84,14 @@ export function computeIntradayRecommendation(
   const minAdvEgp: number = cfg.minAdvEgp ?? 2_000_000;
   const minRr: number = cfg.minRr ?? 1.5;
   const minRrTp2: number = cfg.minRrTp2 ?? 2.0;
+  const minTrendStructureScore: number = cfg.minTrendStructureScore ?? 10;
+  const minDailyRsiForBuy: number = cfg.minDailyRsiForBuy ?? 45;
+  const maxRsi15mForBuy: number = cfg.maxRsi15mForBuy ?? 72;
+  const overheadMaBufferPct: number = cfg.overheadMaBufferPercent ?? 1.5;
+  const riskOffMarketBreadthPct: number = cfg.riskOffMarketBreadthPercent ?? 35;
+  const blockDistSectorBreadthPct: number = cfg.blockDistributionSectorBreadthPercent ?? 30;
+  const maxDailyAtrPctForBuy: number = cfg.maxDailyAtrPercentForBuy ?? 4.2;
+  const minStopAtrMultiple: number = cfg.minStopAtrMultiple ?? 0.5;
 
   const price = quote.currentPrice;
   const dayHigh = quote.dayHigh || price;
@@ -201,10 +218,13 @@ export function computeIntradayRecommendation(
     }
   }
 
-  // 8. Clamp & Regime-Aware Classification
+  // 8. Clamp & Regime-Aware Classification (with weak market breadth Risk-Off override)
   intradayScore = clamp(Number(intradayScore.toFixed(2)), -3, 3);
-  const buyCutoff = marketRegime === 'BEARISH' ? riskOffBuyCutoff : buyCutoffCfg;
-  const strongBuyCutoff = marketRegime === 'BEARISH' ? riskOffStrongBuyCutoff : strongBuyCutoffCfg;
+  const weakMarketBreadth =
+    isFiniteNum(marketBreadthPercent) && marketBreadthPercent < riskOffMarketBreadthPct;
+  const effectiveRiskOff = marketRegime === 'BEARISH' || weakMarketBreadth;
+  const buyCutoff = effectiveRiskOff ? riskOffBuyCutoff : buyCutoffCfg;
+  const strongBuyCutoff = effectiveRiskOff ? riskOffStrongBuyCutoff : strongBuyCutoffCfg;
 
   let intradaySignal: SignalType = 'NEUTRAL';
   if (intradayScore >= strongBuyCutoff) intradaySignal = 'STRONG_BUY';
@@ -214,6 +234,15 @@ export function computeIntradayRecommendation(
 
   if (marketRegime === 'BEARISH' && intradayScore >= buyCutoffCfg && intradayScore < buyCutoff) {
     intradayReasons.push('⚠️ تشديد شروط الشراء اللحظي بسبب اتجاه السوق الهابط (Risk-Off).');
+  } else if (
+    weakMarketBreadth &&
+    marketRegime !== 'BEARISH' &&
+    intradayScore >= buyCutoffCfg &&
+    intradayScore < buyCutoff
+  ) {
+    intradayReasons.push(
+      `⚠️ تشديد شروط الشراء اللحظي بسبب ضعف اتساع السوق (${marketBreadthPercent!.toFixed(0)}% < ${riskOffMarketBreadthPct}% > EMA50).`
+    );
   }
 
   // 9. Realistic EGX Stop-Loss (1.5%–2.5%) & Targets (ATR|15 + Session Pivots, EGX ±9.5% cap)
@@ -265,8 +294,16 @@ export function computeIntradayRecommendation(
       isFiniteNum(indicators.atr15m) && indicators.atr15m > 0
         ? price - 2.5 * indicators.atr15m
         : price * 0.982;
+    const dailyAtrStop =
+      isFiniteNum(indicators.atr) && indicators.atr > 0
+        ? price - minStopAtrMultiple * indicators.atr
+        : atrStop;
+    const volAwareAtrStop = Math.min(atrStop, dailyAtrStop);
     const structStop = price > anchor ? anchor : sessS1;
-    const rawStop = structStop >= minStopPrice && structStop <= maxStopPrice ? structStop : atrStop;
+    const rawStop =
+      structStop >= minStopPrice && structStop <= maxStopPrice
+        ? Math.min(structStop, dailyAtrStop)
+        : volAwareAtrStop;
     sl = round2(clamp(rawStop, minStopPrice, maxStopPrice));
     risk = Math.max(price * 0.01, price - sl);
     const step = Math.max(
@@ -330,7 +367,7 @@ export function computeIntradayRecommendation(
     } else if (isEgxOpeningCooldown(now)) {
       intradaySignal = 'NEUTRAL';
       intradayReasons.push(
-        '⏳ فترة تذبذب الافتتاح (10:00-10:15 القاهرة) — انتظار استقرار السعر قبل فتح صفقات لحظية.'
+        '⏳ فترة تذبذب الافتتاح (10:00-10:30 القاهرة) — انتظار استقرار السعر قبل فتح صفقات لحظية.'
       );
     } else if (isEgxLateSessionCutoff(now)) {
       intradaySignal = 'NEUTRAL';
@@ -338,6 +375,52 @@ export function computeIntradayRecommendation(
       intradayReasons.push(
         '⏰ اقتراب إغلاق الجلسة (بعد 13:45 القاهرة) — تم تعليق فتح صفقات مضاربة جديدة.'
       );
+    } else if (isEgxMarketOpen(now) && sessionProgress < 0.35 && dayHigh <= dayLow) {
+      intradaySignal = 'NEUTRAL';
+      intradayReasons.push(
+        '⏳ بيانات الجلسة غير محدثة بعد (نطاق صفري) — تجنب الدخول على إغلاق الأمس.'
+      );
+    } else if (
+      (isFiniteNum(trendStructureScore) && trendStructureScore < minTrendStructureScore) ||
+      (isFiniteNum(indicators.ema20) && indicators.ema20 > 0 && price < indicators.ema20 * 0.995) ||
+      (isFiniteNum(indicators.rsi) && indicators.rsi < minDailyRsiForBuy)
+    ) {
+      intradaySignal = 'NEUTRAL';
+      intradayReasons.push(
+        '🛑 الاتجاه الفني اليومي ضعيف/هابط (عكس الاتجاه أو أسفل EMA20) — تجنب السكين الساقط.'
+      );
+    } else if (hasRsi15 && indicators.rsi15m! > maxRsi15mForBuy) {
+      intradaySignal = 'NEUTRAL';
+      intradayReasons.push(
+        `🛑 تشبع شرائي لحظي مرتفع (RSI 15m = ${indicators.rsi15m!.toFixed(1)} > ${maxRsi15mForBuy}) — تجنب مطاردة القمة.`
+      );
+    } else {
+      const blockingMa = [indicators.ema50, indicators.sma200].find(
+        (m): m is number =>
+          isFiniteNum(m) && m > price && m < tp1 && ((m - price) / price) * 100 < overheadMaBufferPct
+      );
+      const dailyAtrPct = isFiniteNum(indicators.atr) && price > 0 ? (indicators.atr / price) * 100 : 0;
+
+      if (blockingMa !== undefined) {
+        intradaySignal = 'NEUTRAL';
+        intradayReasons.push(
+          `🛑 مقاومة متوسط يومي ثقيل (${blockingMa.toFixed(2)} ج.م) مباشرة قبل الهدف الأول — خطر رفض سعري.`
+        );
+      } else if (
+        sectorContext &&
+        sectorContext.rotationPhase === 'DISTRIBUTION' &&
+        sectorContext.breadthAboveEma50Percent < blockDistSectorBreadthPct
+      ) {
+        intradaySignal = 'NEUTRAL';
+        intradayReasons.push(
+          `🛑 قطاع ${sectorContext.nameAr || sectorContext.sectorKey} في مرحلة تصريف واتساع ضعيف (${sectorContext.breadthAboveEma50Percent}% < ${blockDistSectorBreadthPct}% > EMA50).`
+        );
+      } else if (dailyAtrPct > maxDailyAtrPctForBuy) {
+        intradaySignal = 'NEUTRAL';
+        intradayReasons.push(
+          `🛑 تذبذب يومي مرتفع جداً (ATR ${dailyAtrPct.toFixed(1)}% > ${maxDailyAtrPctForBuy}%) — وقف المضاربة معرض للضرب العشوائي.`
+        );
+      }
     }
   }
 
