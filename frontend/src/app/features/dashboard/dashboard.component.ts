@@ -51,11 +51,11 @@ import { StockAnalysisResult, SignalType, IntradayTrade, TradeStrategy } from '.
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div class="glass-card p-5 rounded-2xl border-l-4 border-l-emeraldAccent">
           <div class="flex items-center justify-between text-gray-400 text-xs font-bold mb-2">
-            <span>الأسهم الحلال المتابعة</span>
+            <span>إجمالي الأسهم المتابعة</span>
             <i class="pi pi-check-circle text-emeraldAccent text-lg"></i>
           </div>
-          <div class="text-2xl font-black text-white">{{ apiService.stocks().length || 108 }}</div>
-          <span class="text-xs text-emeraldAccent font-semibold block mt-1">100% مطابقة لمعايير AAOIFI</span>
+          <div class="text-2xl font-black text-white">{{ apiService.stocks().length || 0 }}</div>
+          <span class="text-xs text-emeraldAccent font-semibold block mt-1">{{ getHalalCount() }} حلال · {{ getNonHalalCount() }} غير متوافق</span>
         </div>
 
         <div class="glass-card p-5 rounded-2xl border-l-4 border-l-cyanAccent">
@@ -111,6 +111,13 @@ import { StockAnalysisResult, SignalType, IntradayTrade, TradeStrategy } from '.
                 {{ getStrategyShortLabel(getTradeStrategy(trade)) }}
               </span>
             </div>
+            <div>
+              <span [class]="getShariaBadgeClass(trade.shariaTier, trade.isHalal)"
+                    [title]="trade.shariaStatusText || ''"
+                    class="text-[10px] font-bold px-2 py-0.5 rounded-full border inline-flex items-center gap-1">
+                {{ getShariaBadgeLabel(trade.shariaTier, trade.isHalal) }}
+              </span>
+            </div>
             <div class="flex items-baseline justify-between text-xs">
               <span class="text-gray-400">دخول: <strong class="text-white">{{ trade.entryPrice }}</strong> · حالي: <strong class="text-white">{{ getLivePrice(trade.symbol) || trade.entryPrice }}</strong></span>
               <span [class]="getLivePnl(trade) >= 0 ? 'text-emeraldAccent' : 'text-roseAccent'" class="font-black">
@@ -147,8 +154,15 @@ import { StockAnalysisResult, SignalType, IntradayTrade, TradeStrategy } from '.
                 {{ getIntradaySignalLabel(stock.signalType) }}
               </span>
             </div>
-            <div *ngIf="hasOpenTrade(stock.quote.symbol, 'SWING')" class="text-[10px] font-bold text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-2 py-0.5 inline-flex items-center gap-1">
-              🟢 صفقة مفتوحة
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span [class]="getShariaBadgeClass(stock.shariaTier, stock.shariaInfo?.isHalal)"
+                    [title]="stock.shariaStatusText || ''"
+                    class="text-[10px] font-bold px-2 py-0.5 rounded-full border inline-flex items-center gap-1">
+                {{ getShariaBadgeLabel(stock.shariaTier, stock.shariaInfo?.isHalal) }}
+              </span>
+              <span *ngIf="hasOpenTrade(stock.quote.symbol, 'SWING')" class="text-[10px] font-bold text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-2 py-0.5 inline-flex items-center gap-1">
+                🟢 صفقة مفتوحة
+              </span>
             </div>
 
             <div>
@@ -193,8 +207,15 @@ import { StockAnalysisResult, SignalType, IntradayTrade, TradeStrategy } from '.
                 {{ getIntradaySignalLabel(stock.weeklyRec!.signal) }}
               </span>
             </div>
-            <div *ngIf="hasOpenTrade(stock.quote.symbol, 'WEEKLY')" class="text-[10px] font-bold text-cyan-300 bg-cyan-500/10 border border-cyan-500/30 rounded-lg px-2 py-0.5 inline-flex items-center gap-1">
-              🟢 صفقة مفتوحة
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span [class]="getShariaBadgeClass(stock.shariaTier, stock.shariaInfo?.isHalal)"
+                    [title]="stock.shariaStatusText || ''"
+                    class="text-[10px] font-bold px-2 py-0.5 rounded-full border inline-flex items-center gap-1">
+                {{ getShariaBadgeLabel(stock.shariaTier, stock.shariaInfo?.isHalal) }}
+              </span>
+              <span *ngIf="hasOpenTrade(stock.quote.symbol, 'WEEKLY')" class="text-[10px] font-bold text-cyan-300 bg-cyan-500/10 border border-cyan-500/30 rounded-lg px-2 py-0.5 inline-flex items-center gap-1">
+                🟢 صفقة مفتوحة
+              </span>
             </div>
 
             <div>
@@ -250,8 +271,15 @@ import { StockAnalysisResult, SignalType, IntradayTrade, TradeStrategy } from '.
                   {{ getIntradaySignalLabel(stock.intradaySignal!) }}
                 </span>
               </div>
-              <div *ngIf="hasOpenTrade(stock.quote.symbol, 'INTRADAY')" class="text-[10px] font-bold text-orange-300 bg-orange-500/10 border border-orange-500/30 rounded-lg px-2 py-0.5 inline-flex items-center gap-1">
-                🟢 صفقة مفتوحة
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span [class]="getShariaBadgeClass(stock.shariaTier, stock.shariaInfo?.isHalal)"
+                      [title]="stock.shariaStatusText || ''"
+                      class="text-[10px] font-bold px-2 py-0.5 rounded-full border inline-flex items-center gap-1">
+                  {{ getShariaBadgeLabel(stock.shariaTier, stock.shariaInfo?.isHalal) }}
+                </span>
+                <span *ngIf="hasOpenTrade(stock.quote.symbol, 'INTRADAY')" class="text-[10px] font-bold text-orange-300 bg-orange-500/10 border border-orange-500/30 rounded-lg px-2 py-0.5 inline-flex items-center gap-1">
+                  🟢 صفقة مفتوحة
+                </span>
               </div>
 
               <div>
@@ -307,6 +335,13 @@ import { StockAnalysisResult, SignalType, IntradayTrade, TradeStrategy } from '.
                 </span>
                 <span [class]="getIntradaySignalBadgeClass(stock.intradaySignal!)" class="text-xs font-bold px-2.5 py-0.5 rounded-full border">
                   {{ getIntradaySignalLabel(stock.intradaySignal!) }}
+                </span>
+              </div>
+              <div>
+                <span [class]="getShariaBadgeClass(stock.shariaTier, stock.shariaInfo?.isHalal)"
+                      [title]="stock.shariaStatusText || ''"
+                      class="text-[10px] font-bold px-2 py-0.5 rounded-full border inline-flex items-center gap-1">
+                  {{ getShariaBadgeLabel(stock.shariaTier, stock.shariaInfo?.isHalal) }}
                 </span>
               </div>
 
@@ -395,6 +430,30 @@ export class DashboardComponent {
     const live = this.getLivePrice(trade.symbol);
     if (!live || !trade.entryPrice) return 0;
     return Number((((live - trade.entryPrice) / trade.entryPrice) * 100).toFixed(2));
+  }
+
+  getHalalCount(): number {
+    return this.apiService.stocks().filter((s) => s.shariaTier !== 'NON_COMPLIANT').length;
+  }
+
+  getNonHalalCount(): number {
+    return this.apiService.stocks().filter((s) => s.shariaTier === 'NON_COMPLIANT').length;
+  }
+
+  getShariaBadgeLabel(tier?: string, isHalal?: boolean): string {
+    if (tier === 'NON_COMPLIANT' || isHalal === false) return '🔴 غير حلال';
+    if (tier === 'MARGINAL') return '🟡 حدي';
+    return '🟢 حلال';
+  }
+
+  getShariaBadgeClass(tier?: string, isHalal?: boolean): string {
+    if (tier === 'NON_COMPLIANT' || isHalal === false) {
+      return 'bg-rose-500/15 text-rose-300 border-rose-500/30';
+    }
+    if (tier === 'MARGINAL') {
+      return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+    }
+    return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
   }
 
   getIntradaySignalLabel(signal: SignalType): string {

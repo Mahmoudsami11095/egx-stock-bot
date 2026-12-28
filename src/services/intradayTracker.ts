@@ -64,6 +64,16 @@ export class IntradayTrackerService {
     return trade.strategy || 'INTRADAY';
   }
 
+  private getShariaBadge(trade: { shariaTier?: string; isHalal?: boolean; shariaStatusText?: string }): string {
+    if (trade.shariaTier === 'NON_COMPLIANT' || trade.isHalal === false) {
+      return '🔴 غير متوافق شرعياً';
+    }
+    if (trade.shariaTier === 'MARGINAL') {
+      return '🟡 متوافق حدي (يتطلب تطهير)';
+    }
+    return '🟢 حلال (متوافق شرعياً)';
+  }
+
   private getStrategyMeta(strategy: TradeStrategy): { labelAr: string; shortAr: string; emoji: string } {
     switch (strategy) {
       case 'SWING':
@@ -317,6 +327,7 @@ export class IntradayTrackerService {
 ${meta.emoji} <b>تم تحقيق الهدف الأول (TP1) وإغلاق صفقة ${meta.labelAr} لـ ${escapeHtml(symbol)}!</b> 🟢
 
 💰 سهم: <b>${escapeHtml(symbol)}</b> (${displayName})
+🕌 التوافق الشرعي: <b>${escapeHtml(openTrade.shariaStatusText || this.getShariaBadge(openTrade))}</b>
 💵 سعر الدخول: <code>${openTrade.entryPrice} ج.م</code>
 🚀 سعر الإغلاق: <code>${currentPrice} ج.م</code>
 🎯 الهدف المحقق (TP1): <code>${effectiveTarget} ج.م</code>
@@ -335,6 +346,7 @@ ${meta.emoji} <b>تم تحقيق الهدف الأول (TP1) وإغلاق صفق
 🚨 <b>تم تفعيل وقف الخسارة (${meta.labelAr}) لـ ${escapeHtml(symbol)}!</b> 🔴
 
 📉 سهم: <b>${escapeHtml(symbol)}</b> (${displayName})
+🕌 التوافق الشرعي: <b>${escapeHtml(openTrade.shariaStatusText || this.getShariaBadge(openTrade))}</b>
 💵 سعر الدخول: <code>${openTrade.entryPrice} ج.م</code>
 💔 سعر الإغلاق: <code>${currentPrice} ج.م</code>
 🎯 الهدف المفقود (TP1): <code>${effectiveTarget} ج.م</code>
@@ -357,8 +369,6 @@ ${meta.emoji} <b>تم تحقيق الهدف الأول (TP1) وإغلاق صفق
     const { strategy, analysis, signal, entryPrice, targetPrice, stopLossPrice } = c;
     const symbol = analysis.quote.symbol;
     const currentPrice = analysis.quote.currentPrice;
-
-    if (analysis.shariaTier === 'NON_COMPLIANT') return false;
 
     const vetoes = new Set<string>([
       ...(analysis.activeVetoes || []),
@@ -420,6 +430,11 @@ ${meta.emoji} <b>تم تحقيق الهدف الأول (TP1) وإغلاق صفق
     ).length;
     if (openInSector >= c.maxPerSector) return false;
 
+    const shariaTier = (analysis.shariaTier || analysis.shariaInfo?.tier || 'COMPLIANT') as IntradayTrade['shariaTier'];
+    const isHalal = analysis.shariaInfo ? analysis.shariaInfo.isHalal : shariaTier !== 'NON_COMPLIANT';
+    const shariaStatusText =
+      analysis.shariaInfo?.statusText || this.getShariaBadge({ shariaTier, isHalal });
+
     const nowIso = nowDate.toISOString();
     const newTrade: IntradayTrade = {
       id: `${strategy}_${symbol}_${Date.now()}`,
@@ -436,6 +451,9 @@ ${meta.emoji} <b>تم تحقيق الهدف الأول (TP1) وإغلاق صفق
       tp3: c.tp3,
       entryTime: nowIso,
       status: 'OPEN',
+      shariaTier,
+      isHalal,
+      shariaStatusText,
     };
 
     this.trades.push(newTrade);
@@ -469,6 +487,7 @@ ${headerTitle}
 
 💎 سهم: <b>${escapeHtml(symbol)}</b> (${escapeHtml(analysis.quote.nameAr || symbol)})
 🏷️ النوع: <b>${meta.emoji} ${meta.labelAr}</b>
+🕌 التوافق الشرعي: <b>${escapeHtml(shariaStatusText)}</b>
 📊 الإشارة: <b>${signalEmoji}</b>
 💵 سعر الدخول: <code>${entryPrice} ج.م</code>
 

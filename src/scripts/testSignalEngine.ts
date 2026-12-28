@@ -1473,10 +1473,11 @@ async function runTests(): Promise<void> {
   });
 
   // 41. Multi-strategy automated tracking (SWING, WEEKLY, INTRADAY) with full 100% close at TP1 or SL
-  await test('41. Tracker opens SWING, WEEKLY, and INTRADAY independently, blocks NON_COMPLIANT, and closes 100% at TP1/SL', async () => {
+  await test('41. Tracker opens SWING, WEEKLY, and INTRADAY independently, tags NON_COMPLIANT without blocking, and closes 100% at TP1/SL', async () => {
     const tmpFile = path.join(os.tmpdir(), `egx_test_multistrat_${Date.now()}.json`);
     const tracker = new IntradayTrackerService(tmpFile);
-    const noopBot: any = { broadcastRawMessage: async () => {} };
+    const msgs: string[] = [];
+    const mockBot: any = { broadcastRawMessage: async (m: string) => { msgs.push(m); } };
     const midTime = new Date('2026-12-28T09:30:00Z'); // 11:30 Cairo Monday
 
     // 1) Verify full 100% close at TP1 (not staged 50/50) for default tracker
@@ -1494,16 +1495,16 @@ async function runTests(): Promise<void> {
       activeVetoes: [],
       positionSizePercent: 5,
     };
-    await tracker.trackAndCheck([efidIntraday], noopBot, midTime);
+    await tracker.trackAndCheck([efidIntraday], mockBot, midTime);
     assert.strictEqual(tracker.getOpenTrades('INTRADAY').length, 1);
 
-    await tracker.checkTradeClosures([{ symbol: 'SVCE', price: 102 }], noopBot);
+    await tracker.checkTradeClosures([{ symbol: 'SVCE', price: 102 }], mockBot);
     assert.strictEqual(tracker.getOpenTrades('INTRADAY').length, 0, 'INTRADAY must close 100% at TP1');
     const svceClosed = tracker.getClosedTrades('INTRADAY')[0];
     assert.strictEqual(svceClosed.status, 'CLOSED_TARGET_HIT');
     assert.strictEqual(svceClosed.pnlPercentage, 2.0);
 
-    // 2) Verify SWING & WEEKLY open independently on same symbol (EFID) and NON_COMPLIANT is blocked
+    // 2) Verify SWING & WEEKLY open independently on same symbol (EFID) AND NON_COMPLIANT is allowed with explicit tag
     const efidMulti: any = {
       quote: makeQuote({ symbol: 'EFID', currentPrice: 22, avgVolume: 1_000_000 }),
       shariaTier: 'COMPLIANT',
@@ -1532,23 +1533,29 @@ async function runTests(): Promise<void> {
     };
     const nonHalal: any = {
       ...efidMulti,
-      quote: makeQuote({ symbol: 'BAD1', currentPrice: 22, avgVolume: 1_000_000 }),
+      quote: makeQuote({ symbol: 'COMI', currentPrice: 22, avgVolume: 1_000_000 }),
       shariaTier: 'NON_COMPLIANT',
+      shariaInfo: { isHalal: false, tier: 'NON_COMPLIANT', statusText: '🔴 غير متوافق شرعياً (نشاط غير متوافق)', haramRevenuePercent: 15, debtRatioPercent: 45 },
+      sectorContext: { sectorKey: 'Banks', rotationPhase: 'MARKUP', rotationScore: 70, breadthAboveEma50Percent: 60, liquiditySharePercent: 15, avgVolumeSurge: 1.4, inflowRank: 1, totalSectors: 20 },
     };
-    await tracker.trackAndCheck([efidMulti, nonHalal], noopBot, midTime);
-    assert.strictEqual(tracker.getOpenTrades('SWING').length, 1, 'SWING must open for EFID and skip NON_COMPLIANT');
-    assert.strictEqual(tracker.getOpenTrades('WEEKLY').length, 1, 'WEEKLY must open independently for EFID');
-    assert.strictEqual(tracker.getOpenTrades('SWING')[0].symbol, 'EFID');
-    assert.strictEqual(tracker.getOpenTrades('WEEKLY')[0].symbol, 'EFID');
+    await tracker.trackAndCheck([efidMulti, nonHalal], mockBot, midTime);
+    const swingOpen = tracker.getOpenTrades('SWING');
+    const weeklyOpen = tracker.getOpenTrades('WEEKLY');
+    assert.strictEqual(swingOpen.length, 2, 'SWING must open for both EFID (Halal) and COMI (Non-Halal tagged)');
+    assert.strictEqual(weeklyOpen.length, 2, 'WEEKLY must open independently for both EFID and COMI');
+    const comiSwing = swingOpen.find((t) => t.symbol === 'COMI')!;
+    assert.strictEqual(comiSwing.shariaTier, 'NON_COMPLIANT');
+    assert.strictEqual(comiSwing.isHalal, false);
+    assert.ok(msgs.some((m) => m.includes('غير متوافق شرعياً')), 'Telegram open alert must display Non-Halal tag');
 
     // Hit SWING TP1 (25) — closes SWING only; WEEKLY (TP1=26) remains OPEN
-    await tracker.checkTradeClosures([{ symbol: 'EFID', price: 25 }], noopBot);
-    assert.strictEqual(tracker.getOpenTrades('SWING').length, 0, 'SWING must close at its TP1 (25)');
-    assert.strictEqual(tracker.getOpenTrades('WEEKLY').length, 1, 'WEEKLY must stay OPEN until TP1 (26)');
+    await tracker.checkTradeClosures([{ symbol: 'EFID', price: 25 }], mockBot);
+    assert.strictEqual(tracker.getOpenTrades('SWING').filter((t) => t.symbol === 'EFID').length, 0, 'EFID SWING must close at its TP1 (25)');
+    assert.strictEqual(tracker.getOpenTrades('WEEKLY').filter((t) => t.symbol === 'EFID').length, 1, 'EFID WEEKLY must stay OPEN until TP1 (26)');
 
     // Hit WEEKLY TP1 (26) — closes WEEKLY as CLOSED_TARGET_HIT
-    await tracker.checkTradeClosures([{ symbol: 'EFID', price: 26 }], noopBot);
-    assert.strictEqual(tracker.getOpenTrades('WEEKLY').length, 0, 'WEEKLY must close at its TP1 (26)');
+    await tracker.checkTradeClosures([{ symbol: 'EFID', price: 26 }], mockBot);
+    assert.strictEqual(tracker.getOpenTrades('WEEKLY').filter((t) => t.symbol === 'EFID').length, 0, 'EFID WEEKLY must close at its TP1 (26)');
     assert.strictEqual(tracker.getClosedTrades('SWING')[0].status, 'CLOSED_TARGET_HIT');
     assert.strictEqual(tracker.getClosedTrades('WEEKLY')[0].status, 'CLOSED_TARGET_HIT');
 
@@ -1679,10 +1686,43 @@ async function runTests(): Promise<void> {
     assert.ok(slPct >= 1.79 && slPct <= 2.51, `Expected daily ATR-aware stop >= 1.8%, got ${slPct.toFixed(2)}%`);
   });
 
+  // 43. Telegram templates display accurate Halal / Non-Halal tags without hiding stocks
+  await test('43. formatSignalCard and formatWeeklyOpportunities render explicit Halal and Non-Halal tags', () => {
+    const detector = new SignalDetectorService();
+    const nonHalal = detector.analyzeStockWithIndicators(
+      { symbol: 'COMI', nameEn: 'CIB', nameAr: 'البنك التجاري الدولي', sector: 'Banks' } as any,
+      makeQuote({ symbol: 'COMI', currentPrice: 100 }),
+      makeIndicators({ ema10Weekly: 96, ema20Weekly: 92, sma50Weekly: 85, rsiWeekly: 58, pivotR1: 115, pivotR2: 125 }),
+      125,
+      'HIGH',
+      'BULLISH'
+    );
+    nonHalal.shariaTier = 'NON_COMPLIANT';
+    nonHalal.shariaInfo = { isHalal: false, tier: 'NON_COMPLIANT', statusText: '🔴 غير متوافق شرعياً (نشاط غير متوافق)', haramRevenuePercent: 15, debtRatioPercent: 45 };
+
+    const halal = detector.analyzeStockWithIndicators(
+      { symbol: 'EFID', nameEn: 'Edita', nameAr: 'ايديتا', sector: 'Food & Beverage' } as any,
+      makeQuote({ symbol: 'EFID', currentPrice: 22 }),
+      makeIndicators({ ema10Weekly: 21, ema20Weekly: 20, sma50Weekly: 18, rsiWeekly: 58, pivotR1: 26, pivotR2: 30 }),
+      30,
+      'HIGH',
+      'BULLISH'
+    );
+    halal.shariaTier = 'COMPLIANT';
+    halal.shariaInfo = { isHalal: true, tier: 'COMPLIANT', statusText: '🟢 متوافق تام مع أحكام الشريعة الإسلامية', haramRevenuePercent: 0.5, debtRatioPercent: 10 };
+
+    const cardHtml = formatSignalCard(nonHalal);
+    assert.ok(cardHtml.includes('🔴 غير متوافق شرعياً'), 'Signal card must show Non-Halal tag');
+
+    const weeklyHtml = formatWeeklyOpportunities([nonHalal, halal]);
+    assert.ok(weeklyHtml.includes('🔴 غير متوافق شرعياً'), 'Weekly summary must tag Non-Halal stock');
+    assert.ok(weeklyHtml.includes('🟢 حلال'), 'Weekly summary must tag Halal stock');
+  });
+
   if (prevVercel === undefined) delete process.env.VERCEL;
   else process.env.VERCEL = prevVercel;
 
-  console.log(`\n🎉 All ${passed}/42 Signal Engine unit tests passed!`);
+  console.log(`\n🎉 All ${passed}/43 Signal Engine unit tests passed!`);
 }
 
 runTests().catch((err) => {

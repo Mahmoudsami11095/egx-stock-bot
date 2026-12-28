@@ -10,6 +10,17 @@ export function escapeHtml(text: string | undefined | null): string {
     .replace(/>/g, '&gt;');
 }
 
+export function formatCompactShariaTag(analysis: StockAnalysisResult): string {
+  const tier = analysis.shariaTier || analysis.shariaInfo?.tier;
+  if (tier === 'NON_COMPLIANT' || analysis.shariaInfo?.isHalal === false) {
+    return '🔴 غير متوافق شرعياً';
+  }
+  if (tier === 'MARGINAL') {
+    return '🟡 متوافق حدي';
+  }
+  return '🟢 حلال';
+}
+
 export function getSignalEmoji(signal: SignalType): string {
   switch (signal) {
     case 'STRONG_BUY':
@@ -64,7 +75,11 @@ export function formatSignalCard(analysis: StockAnalysisResult, shariaInfo?: Sha
   const sign = quote.change >= 0 ? '+' : '';
   const upsideSign = fairValueUpsidePercent >= 0 ? '+' : '';
   const signalBadge = getSignalEmoji(signalType);
-  const shariaBadge = shariaInfo ? escapeHtml(shariaInfo.statusText) : '🟢 متوافق شرعياً';
+  const shariaBadge = shariaInfo
+    ? escapeHtml(shariaInfo.statusText)
+    : analysis.shariaInfo?.statusText
+    ? escapeHtml(analysis.shariaInfo.statusText)
+    : formatCompactShariaTag(analysis);
   const confidenceBadge = fairValueConfidence === 'HIGH' ? '🟢 تقييم أرباح موثق' : fairValueConfidence === 'MEDIUM' ? '🟡 تقييم متوسط الثقة' : '🟠 نطاق فني هيكلي';
   const regimeBadge =
     marketRegime === 'BULLISH'
@@ -178,7 +193,7 @@ export function formatWatchlistStatus(analyses: StockAnalysisResult[]): string {
     const signalBadge = getSignalEmoji(a.signalType);
     const upsideSign = a.fairValueUpsidePercent >= 0 ? '+' : '';
 
-    text += `<b>${icon} ${escapeHtml(a.quote.symbol)} - ${escapeHtml(a.quote.nameAr)}</b>\n`;
+    text += `<b>${icon} ${escapeHtml(a.quote.symbol)} - ${escapeHtml(a.quote.nameAr)}</b> (${formatCompactShariaTag(a)})\n`;
     text += `السعر اللحظي: <code>${a.quote.currentPrice} ج.م</code> (${sign}${a.quote.changePercent}%)\n`;
     text += `💎 <b>القيمة العادلة:</b> <code>${a.fairValue} ج.م</code> (فارق نمو <b>${upsideSign}${a.fairValueUpsidePercent}%</b>)\n`;
     text += `الإشارة: ${signalBadge}\n`;
@@ -207,6 +222,7 @@ export function formatWeeklyOpportunities(analyses: StockAnalysisResult[]): stri
     const badge = getSignalEmoji(w.signal);
     const sign = w.score > 0 ? '+' : '';
     text += `<b>${escapeHtml(a.quote.symbol)} - ${escapeHtml(a.quote.nameAr)}</b>\n`;
+    text += `• 🕌 الشريعة: <b>${formatCompactShariaTag(a)}</b>\n`;
     text += `${badge} | النتيجة: <code>${sign}${w.score}/100</code>\n`;
     text += `• 📥 دخول: <code>${w.entryZone.min} - ${w.entryZone.max} ج.م</code>\n`;
     text += `• 🎯 هدف 1: <code>${w.target1}</code> | 🚀 هدف 2: <code>${w.target2}</code>\n`;

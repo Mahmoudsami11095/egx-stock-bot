@@ -291,6 +291,9 @@ export interface IntradayTrade {
   tp1Hit?: boolean;
   tp1HitTime?: string;
   tp1HitPrice?: number;
+  shariaTier?: ShariaTier;
+  isHalal?: boolean;
+  shariaStatusText?: string;
 }
 
 export interface SourceFairValueData {

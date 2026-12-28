@@ -17,7 +17,7 @@ import { StockAnalysisResult, SignalType } from '../../core/models/stock.model';
       <div class="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 class="text-xl sm:text-2xl font-black text-white flex items-center gap-2">
-            📈 جدول فحص أسهم البورصة المصرية الحلال (EGX Stock Screener)
+            📈 جدول فحص جميع أسهم البورصة المصرية (مع التقييم الشرعي)
           </h2>
           <p class="text-xs sm:text-sm text-gray-400">مرتبة أوتوماتيكياً حسب أعلى فارق للقيمة العادلة ونسب النمو المتوقعة</p>
         </div>

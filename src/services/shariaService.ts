@@ -34,6 +34,7 @@ export interface ShariaComplianceInfo {
 }
 
 export class ShariaService {
+  private liveAllStocksMap = new Map<string, StockMeta>();
   private liveHalalMap = new Map<string, StockMeta>();
   private liveMarginalMap = new Map<string, { symbol: string; nameAr: string; reason: string; loansPercent: number; haramPercent: number }>();
   private liveNonHalalMap = new Map<string, { symbol: string; nameAr: string; reason: string }>();
@@ -69,6 +70,7 @@ export class ShariaService {
         res.on('end', () => {
           try {
             const rawList: TemplatesnippetStockItem[] = JSON.parse(body);
+            this.liveAllStocksMap.clear();
             this.liveHalalMap.clear();
             this.liveMarginalMap.clear();
             this.liveNonHalalMap.clear();
@@ -78,6 +80,14 @@ export class ShariaService {
               const sym = item.symbol.toUpperCase();
               const nameAr = item.name_ar || item.name_en || sym;
               const nameEn = item.name_en || sym;
+
+              this.liveAllStocksMap.set(sym, {
+                symbol: sym,
+                yahooSymbol: `${sym}.CA`,
+                nameEn,
+                nameAr,
+                sector: 'General',
+              });
 
               if (item.updated_at || item.last_updated) {
                 const ts = new Date(item.updated_at || item.last_updated || 0).getTime();
@@ -154,42 +164,22 @@ export class ShariaService {
   }
 
   /**
-   * Syncs and prunes watchlist with live Sharia database:
-   * 1. Removes any stock that became Non-Halal (SUGR, EKHO, ABUK, etc.)
-   * 2. Adds all discovered Halal stocks into watchlist
+   * Syncs watchlist with the full EGX stock universe from the live Sharia database.
+   * Non-compliant stocks are KEPT in the watchlist and tagged with their Sharia status (never removed).
    */
   public async syncHalalWatchlist(stateManager: StateManager): Promise<{ added: number; removed: string[] }> {
     await this.fetchLiveShariaDatabase();
-    const currentWatchlist = stateManager.getWatchlist();
-    const removedSymbols: string[] = [];
     let addedCount = 0;
 
-    // Explicitly purge SUGR
-    if (stateManager.findStock('SUGR')) {
-      stateManager.removeStock('SUGR');
-      removedSymbols.push('SUGR');
-    }
-
-    // 1. Remove non-Halal stocks from watchlist
-    for (const stock of currentWatchlist) {
-      if (!this.isStockHalal(stock.symbol)) {
-        logger.warn(`⚠️ Stock ${stock.symbol} is NO LONGER Sharia compliant according to templatesnippet! Removing from watchlist...`);
-        stateManager.removeStock(stock.symbol);
-        if (!removedSymbols.includes(stock.symbol)) {
-          removedSymbols.push(stock.symbol);
-        }
-      }
-    }
-
-    // 2. Add all live Halal stocks to watchlist
-    for (const [sym, halalStock] of this.liveHalalMap.entries()) {
-      if (sym === 'SUGR') continue; // Extra safety guard
-      const added = stateManager.addStock(halalStock);
+    for (const stockMeta of this.liveAllStocksMap.values()) {
+      const added = stateManager.addStock(stockMeta);
       if (added) addedCount++;
     }
 
-    logger.info(`✅ Live Sharia Sync complete: ${addedCount} new Halal stocks added, ${removedSymbols.length} non-compliant stocks removed.`);
-    return { added: addedCount, removed: removedSymbols };
+    logger.info(
+      `✅ Live EGX & Sharia Sync complete: ${addedCount} new stocks added (${this.liveHalalMap.size} Halal, ${this.liveNonHalalMap.size} Non-Halal — all tracked with Sharia tags).`
+    );
+    return { added: addedCount, removed: [] };
   }
 
   public getHalalStocksList(): StockMeta[] {
@@ -255,6 +245,20 @@ export class ShariaService {
     }
 
     const halal = this.liveHalalMap.get(sym);
+    const conventionalBanks = ['COMI', 'CIEB', 'HDBK', 'EXPA', 'QNBA', 'EAST', 'SUGR', 'EKHO'];
+    if (!halal && conventionalBanks.includes(sym)) {
+      return {
+        symbol: sym,
+        nameAr: sym,
+        isHalal: false,
+        tier: 'NON_COMPLIANT',
+        statusText: '🔴 غير متوافق شرعياً (نشاط غير متوافق)',
+        haramRevenuePercent: 15,
+        debtRatioPercent: 45,
+        reason: 'نشاط غير متوافق',
+      };
+    }
+
     return {
       symbol: sym,
       nameAr: halal?.nameAr || sym,

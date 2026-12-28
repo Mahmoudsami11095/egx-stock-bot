@@ -338,4 +338,7 @@ export interface IntradayTrade {
   tp1Hit?: boolean;
   tp1HitTime?: string;
   tp1HitPrice?: number;
+  shariaTier?: 'COMPLIANT' | 'MARGINAL' | 'NON_COMPLIANT' | 'UNDER_REVIEW';
+  isHalal?: boolean;
+  shariaStatusText?: string;
 }

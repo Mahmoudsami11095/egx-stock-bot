@@ -40,11 +40,11 @@ export function setupCommands(
     }
 
     const helpMsg = `
-<b>🤖 أهلاً بك في بوت توصيات البورصة والذهب المتوافق مع الشريعة (Halal EGX & Gold Bot)</b>
+<b>🤖 أهلاً بك في بوت توصيات البورصة المصرية والذهب (EGX & Gold Signals Bot)</b>
 
 تم تفعيل التنبيهات اللحظية والإشعارات التلقائية لحسابك بنجاح! 🎉
 
-هذا البوت يراقب حركة <b>الأسهم الحلال المتوافقة مع الشريعة الإسلامية</b> وأسعار الذهب لحظياً، ويقوم بحساب <b>القيمة العادلة تلقائياً</b>، ومتابعة التوافق الشرعي أسبوعياً، وتحديث شيت Google Sheets و CSV أوتوماتيكياً!
+هذا البوت يراقب حركة <b>جميع أسهم البورصة المصرية</b> (مع توضيح حالة التوافق الشرعي لكل سهم: 🟢 حلال / 🟡 حدي / 🔴 غير متوافق شرعياً) وأسعار الذهب لحظياً، ويحسب <b>القيمة العادلة تلقائياً</b>، ويحدّث Google Sheets و CSV أوتوماتيكياً!
 
 <b>📋 الأوامر المتاحة (Commands):</b>
 • <code>/status</code> - 📊 ملخص للأسهم المتابعة وتحديث شيت Google Sheets و Excel تلقائياً.
@@ -71,8 +71,8 @@ export function setupCommands(
       const { regime, benchmarkContext } = await dataFetcher.detectMarketRegime();
       const watchlist = stateManager.getWatchlist();
       const batchResults = await dataFetcher.getBatchQuoteAndIndicators(watchlist);
-      const analyses = batchResults.map((r) =>
-        signalDetector.analyzeStockWithIndicators(
+      const analyses = batchResults.map((r) => {
+        const analysis = signalDetector.analyzeStockWithIndicators(
           r.stock,
           r.quote,
           r.indicators,
@@ -80,8 +80,12 @@ export function setupCommands(
           r.fairValueConfidence,
           regime,
           benchmarkContext
-        )
-      );
+        );
+        const shariaInfo = shariaService.getShariaInfo(r.stock.symbol);
+        analysis.shariaInfo = shariaInfo;
+        analysis.shariaTier = shariaInfo.tier;
+        return analysis;
+      });
 
       analyses.sort((a, b) => b.fairValueUpsidePercent - a.fairValueUpsidePercent);
 
@@ -128,8 +132,8 @@ export function setupCommands(
         return ctx.reply('⚠️ تعذر جلب بيانات الأسهم حالياً. يرجى المحاولة لاحقاً.');
       }
 
-      const analyses = batchResults.map((r) =>
-        signalDetector.analyzeStockWithIndicators(
+      const analyses = batchResults.map((r) => {
+        const analysis = signalDetector.analyzeStockWithIndicators(
           r.stock,
           r.quote,
           r.indicators,
@@ -137,8 +141,12 @@ export function setupCommands(
           r.fairValueConfidence,
           regime,
           benchmarkContext
-        )
-      );
+        );
+        const shariaInfo = shariaService.getShariaInfo(r.stock.symbol);
+        analysis.shariaInfo = shariaInfo;
+        analysis.shariaTier = shariaInfo.tier;
+        return analysis;
+      });
 
       // Sort descending by Fair Value Upside %
       analyses.sort((a, b) => b.fairValueUpsidePercent - a.fairValueUpsidePercent);
@@ -200,20 +208,17 @@ export function setupCommands(
     } catch (err) { logger.error(`Error in /signals for ${symbol}: ${err}`); ctx.reply(`❌ تعذر جلب التحليل لسهم ${symbol}. تأكد من صحة الرمز.`); }
   });
 
-  // 7. /add [TICKER]
+  // 7. /add [TICKER] - Allow adding any EGX stock with Sharia compliance note
   bot.command('add', (ctx: Context) => {
     const messageText = (ctx.message as any)?.text || '';
     const parts = messageText.trim().split(/\s+/);
     const symbol = parts[1]?.toUpperCase();
     if (!symbol) return ctx.reply('⚠️ اكتب رمز السهم. مثال: `/add EGAL`', { parse_mode: 'Markdown' });
 
-    if (!shariaService.isStockHalal(symbol)) {
-      return ctx.reply(`⚠️ عذراً، السهم <b>${symbol}</b> غير متوافق مع أحكام الشريعة الإسلامية ولا يمكن إضافته للقائمة الحلال.`, { parse_mode: 'HTML' });
-    }
-
-    const added = stateManager.addStock({ symbol, yahooSymbol: `${symbol}.CA`, nameEn: symbol, nameAr: symbol, sector: 'Custom' });
-    if (added) ctx.reply(`✅ تم إضافة السهم الحلال <b>${symbol}</b> بنجاح إلى قائمة المتابعة!`, { parse_mode: 'HTML' });
-    else ctx.reply(`ℹ️ السهم <b>${symbol}</b> موجود بالفعل في القائمة.`, { parse_mode: 'HTML' });
+    const shariaInfo = shariaService.getShariaInfo(symbol);
+    const added = stateManager.addStock({ symbol, yahooSymbol: `${symbol}.CA`, nameEn: symbol, nameAr: shariaInfo.nameAr || symbol, sector: 'Custom' });
+    if (added) ctx.reply(`✅ تم إضافة السهم <b>${symbol}</b> بنجاح إلى قائمة المتابعة!\n🕌 التوافق الشرعي: ${shariaInfo.statusText}`, { parse_mode: 'HTML' });
+    else ctx.reply(`ℹ️ السهم <b>${symbol}</b> موجود بالفعل في القائمة.\n🕌 التوافق الشرعي: ${shariaInfo.statusText}`, { parse_mode: 'HTML' });
   });
 
   // 8. /remove [TICKER]
@@ -252,7 +257,14 @@ export function setupCommands(
     for (const t of openTrades) {
       const entryDate = new Date(t.entryTime).toLocaleString('ar-EG');
       const tp1 = t.tp1 ?? t.targetPrice;
+      const shariaTag =
+        t.shariaTier === 'NON_COMPLIANT' || t.isHalal === false
+          ? '🔴 غير متوافق شرعياً'
+          : t.shariaTier === 'MARGINAL'
+          ? '🟡 متوافق حدي'
+          : '🟢 حلال';
       msg += `🔹 <b>${t.symbol}</b> [${badgeFor(t.strategy)}] (${t.recommendationType === 'STRONG_BUY' ? 'شراء قوي' : 'شراء'})\n`;
+      msg += `🕌 الشريعة: <b>${shariaTag}</b>\n`;
       msg += `💵 سعر الدخول: <code>${t.entryPrice} ج.م</code>\n`;
       msg += `🎯 هدف الإغلاق (TP1): <code>${tp1} ج.م</code>\n`;
       msg += `🛑 وقف الخسارة (SL): <code>${t.stopLossPrice} ج.م</code>\n`;
@@ -261,7 +273,7 @@ export function setupCommands(
     ctx.replyWithHTML(msg);
   });
 
-  // 9B. /weekly - Top 1-4 week swing opportunities
+  // 9B. /weekly - Top 1-4 week swing opportunities (all stocks with Sharia tags)
   bot.command('weekly', async (ctx: Context) => {
     ctx.reply('📅 جاري فحص أفضل فرص التداول الأسبوعي (1 - 4 أسابيع)...');
     try {
@@ -272,19 +284,21 @@ export function setupCommands(
         return ctx.reply('⚠️ تعذر جلب بيانات الأسهم حالياً.');
       }
 
-      const analyses = batchResults
-        .map((r) =>
-          signalDetector.analyzeStockWithIndicators(
-            r.stock,
-            r.quote,
-            r.indicators,
-            r.automatedFairValue,
-            r.fairValueConfidence,
-            regime,
-            benchmarkContext
-          )
-        )
-        .filter((a) => shariaService.getShariaInfo(a.quote.symbol).tier !== 'NON_COMPLIANT');
+      const analyses = batchResults.map((r) => {
+        const analysis = signalDetector.analyzeStockWithIndicators(
+          r.stock,
+          r.quote,
+          r.indicators,
+          r.automatedFairValue,
+          r.fairValueConfidence,
+          regime,
+          benchmarkContext
+        );
+        const shariaInfo = shariaService.getShariaInfo(r.stock.symbol);
+        analysis.shariaInfo = shariaInfo;
+        analysis.shariaTier = shariaInfo.tier;
+        return analysis;
+      });
 
       ctx.replyWithHTML(formatWeeklyOpportunities(analyses));
     } catch (error) {
@@ -348,8 +362,14 @@ export function setupCommands(
           : t.status === 'CLOSED_EOD'
           ? '🏁'
           : '🔴 🛑';
+      const shariaIcon =
+        t.shariaTier === 'NON_COMPLIANT' || t.isHalal === false
+          ? '🔴'
+          : t.shariaTier === 'MARGINAL'
+          ? '🟡'
+          : '🟢';
       const pnl = t.pnlPercentage !== undefined ? t.pnlPercentage : 0;
-      msg += `${icon} <b>${t.symbol}</b> [${badgeFor(t.strategy)}]: الدخول <code>${t.entryPrice}</code> | الإغلاق <code>${t.closePrice}</code> | العائد <b>${pnl > 0 ? '+' : ''}${pnl}%</b>\n`;
+      msg += `${icon} <b>${t.symbol}</b> [${badgeFor(t.strategy)} | ${shariaIcon}]: الدخول <code>${t.entryPrice}</code> | الإغلاق <code>${t.closePrice}</code> | العائد <b>${pnl > 0 ? '+' : ''}${pnl}%</b>\n`;
     }
 
     ctx.replyWithHTML(msg);

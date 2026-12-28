@@ -121,8 +121,8 @@ export class CronSchedulerService {
       };
       const watchlist = this.stateManager.getWatchlist();
       const batchResults = await this.dataFetcher.getBatchQuoteAndIndicators(watchlist);
-      const analyses = batchResults.map((r) =>
-        this.signalDetector.analyzeStockWithIndicators(
+      const analyses = batchResults.map((r) => {
+        const analysis = this.signalDetector.analyzeStockWithIndicators(
           r.stock,
           r.quote,
           r.indicators,
@@ -130,8 +130,12 @@ export class CronSchedulerService {
           r.fairValueConfidence,
           regime,
           benchmarkContext
-        )
-      );
+        );
+        const shariaInfo = this.shariaService.getShariaInfo(r.stock.symbol);
+        analysis.shariaInfo = shariaInfo;
+        analysis.shariaTier = shariaInfo.tier;
+        return analysis;
+      });
 
       analyses.sort((a, b) => b.fairValueUpsidePercent - a.fairValueUpsidePercent);
 
@@ -150,19 +154,10 @@ export class CronSchedulerService {
   }
 
   public async runWeeklyShariaAudit(): Promise<void> {
-    logger.info('🕌 Running Live Sharia Compliance Audit from stocks.templatesnippet.com ...');
+    logger.info('🕌 Running Live Sharia Compliance Sync from stocks.templatesnippet.com (tagging all EGX stocks)...');
     try {
-      const { added, removed } = await this.shariaService.syncHalalWatchlist(this.stateManager);
-      
-      if (removed.length > 0) {
-        const msg = `
-<b>⚠️ تنويه شرعي هام (Live Sharia Compliance Alert)</b>
-
-تم فحص قاعدة البيانات المباشرة للأسهم (stocks.templatesnippet.com)، وتم استبعاد الأسهم التالية من قائمة المتابعة لعدم توافقها شرعياً:
-<b>${removed.join(', ')}</b>
-`.trim();
-        await this.telegramBot.broadcastRawMessage(msg);
-      }
+      const { added } = await this.shariaService.syncHalalWatchlist(this.stateManager);
+      logger.info(`🕌 Sharia audit/sync completed (${added} stocks added; all stocks retained with compliance tags).`);
     } catch (err) {
       logger.error(`Error running weekly Sharia audit: ${err}`);
     }
@@ -212,7 +207,9 @@ export class CronSchedulerService {
           regime,
           benchmarkContext
         );
-        analysis.shariaTier = this.shariaService.getShariaInfo(r.stock.symbol).tier;
+        const shariaInfo = this.shariaService.getShariaInfo(r.stock.symbol);
+        analysis.shariaInfo = shariaInfo;
+        analysis.shariaTier = shariaInfo.tier;
         analyses.push(analysis);
         logger.info(`[Scan] ${r.stock.symbol}: ${r.quote.currentPrice} EGP | FV: ${r.automatedFairValue} | Score: ${analysis.signalScore} (${analysis.signalType}) | Regime: ${regime}`);
 

@@ -103,7 +103,7 @@ export class TelegramBotService {
   }
 
   public async broadcastNotificationCard(analysis: StockAnalysisResult): Promise<void> {
-    const htmlCard = formatSignalCard(analysis);
+    const htmlCard = formatSignalCard(analysis, analysis.shariaInfo as any);
     await this.broadcastRawMessage(htmlCard);
   }
 

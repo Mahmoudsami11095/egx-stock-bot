@@ -167,6 +167,13 @@ type StrategyTab = 'WEEKLY' | 'SHORT_TERM' | 'LONG_TERM';
                 {{ stock.weeklyRec!.badge }}
               </span>
             </div>
+            <div>
+              <span [class]="getShariaBadgeClass(stock.shariaTier, stock.shariaInfo?.isHalal)"
+                    [title]="stock.shariaStatusText || ''"
+                    class="text-[10px] font-bold px-2 py-0.5 rounded-full border inline-flex items-center gap-1">
+                {{ getShariaBadgeLabel(stock.shariaTier, stock.shariaInfo?.isHalal) }}
+              </span>
+            </div>
 
             <!-- Price, Score & Action -->
             <div class="py-1.5">
@@ -252,6 +259,13 @@ type StrategyTab = 'WEEKLY' | 'SHORT_TERM' | 'LONG_TERM';
                 {{ stock.shortTermRec?.badge }}
               </span>
             </div>
+            <div>
+              <span [class]="getShariaBadgeClass(stock.shariaTier, stock.shariaInfo?.isHalal)"
+                    [title]="stock.shariaStatusText || ''"
+                    class="text-[10px] font-bold px-2 py-0.5 rounded-full border inline-flex items-center gap-1">
+                {{ getShariaBadgeLabel(stock.shariaTier, stock.shariaInfo?.isHalal) }}
+              </span>
+            </div>
 
             <!-- Price & Action -->
             <div class="py-2">
@@ -321,6 +335,13 @@ type StrategyTab = 'WEEKLY' | 'SHORT_TERM' | 'LONG_TERM';
               </div>
               <span [class]="getLongTermBadgeClass(stock.longTermRec?.action!)" class="text-[10px] font-bold px-2 py-0.5 rounded-md border whitespace-nowrap">
                 {{ stock.longTermRec?.badge }}
+              </span>
+            </div>
+            <div>
+              <span [class]="getShariaBadgeClass(stock.shariaTier, stock.shariaInfo?.isHalal)"
+                    [title]="stock.shariaStatusText || ''"
+                    class="text-[10px] font-bold px-2 py-0.5 rounded-full border inline-flex items-center gap-1">
+                {{ getShariaBadgeLabel(stock.shariaTier, stock.shariaInfo?.isHalal) }}
               </span>
             </div>
 
@@ -556,23 +577,21 @@ export class StrategiesComponent {
   public activeTab = signal<StrategyTab>('SHORT_TERM');
   public searchTerm = signal<string>('');
 
-  private isHalalOnly = (s: StockAnalysisResult) => s.shariaTier !== 'NON_COMPLIANT';
-
-  // Stats Data
+  // Stats Data (all EGX stocks with Sharia tags)
   weeklyBuys = computed(() => {
-    return this.apiService.stocks().filter(s => this.isHalalOnly(s) && s.weeklyRec && this.isWeeklyBullish(s.weeklyRec.signal));
+    return this.apiService.stocks().filter(s => s.weeklyRec && this.isWeeklyBullish(s.weeklyRec.signal));
   });
 
   shortTermBuys = computed(() => {
-    return this.apiService.stocks().filter(s => this.isHalalOnly(s) && s.shortTermRec && (s.shortTermRec.action.includes('شراء') || s.shortTermRec.action.includes('تجميع')));
+    return this.apiService.stocks().filter(s => s.shortTermRec && (s.shortTermRec.action.includes('شراء') || s.shortTermRec.action.includes('تجميع')));
   });
 
   longTermBuys = computed(() => {
-    return this.apiService.stocks().filter(s => this.isHalalOnly(s) && s.longTermRec && (s.longTermRec.action === 'استثمار طويل الأجل (Strong Buy)' || s.longTermRec.action === 'تجميع استثماري (Accumulate)'));
+    return this.apiService.stocks().filter(s => s.longTermRec && (s.longTermRec.action === 'استثمار طويل الأجل (Strong Buy)' || s.longTermRec.action === 'تجميع استثماري (Accumulate)'));
   });
 
   reducingPositions = computed(() => {
-    return this.apiService.stocks().filter(s => this.isHalalOnly(s) && ((s.shortTermRec && this.isShortTermBearish(s.shortTermRec.action)) || (s.longTermRec && s.longTermRec.action === 'تخفيف مراكز (Reduce)')));
+    return this.apiService.stocks().filter(s => (s.shortTermRec && this.isShortTermBearish(s.shortTermRec.action)) || (s.longTermRec && s.longTermRec.action === 'تخفيف مراكز (Reduce)'));
   });
 
   // Filtered Lists for UI
@@ -585,13 +604,13 @@ export class StrategiesComponent {
   }
 
   filteredWeekly = computed(() => {
-    const activeStocks = this.apiService.stocks().filter(s => this.isHalalOnly(s) && s.weeklyRec);
+    const activeStocks = this.apiService.stocks().filter(s => s.weeklyRec);
     const sorted = [...activeStocks].sort((a, b) => (b.weeklyRec!.score ?? 0) - (a.weeklyRec!.score ?? 0));
     return sorted.filter(s => this.matchesSearch(s));
   });
 
   filteredShortTerm = computed(() => {
-    const activeStocks = this.apiService.stocks().filter(s => this.isHalalOnly(s) && s.shortTermRec);
+    const activeStocks = this.apiService.stocks().filter(s => s.shortTermRec);
 
     // Sort by action priority (Strong Buy/Buy first, then Watch, then Hold, then Trim/Sell)
     const sorted = [...activeStocks].sort((a, b) => {
@@ -609,7 +628,7 @@ export class StrategiesComponent {
   });
 
   filteredLongTerm = computed(() => {
-    const activeStocks = this.apiService.stocks().filter(s => this.isHalalOnly(s) && s.longTermRec);
+    const activeStocks = this.apiService.stocks().filter(s => s.longTermRec);
     // Sort by highest upside
     const sorted = [...activeStocks].sort((a, b) => b.fairValueUpsidePercent - a.fairValueUpsidePercent);
     return sorted.filter(s => this.matchesSearch(s));
@@ -618,23 +637,23 @@ export class StrategiesComponent {
   // Top Stocks For PDF Report
   topWeeklyStocks = computed(() => {
     const activeStocks = this.apiService.stocks().filter(s =>
-      this.isHalalOnly(s) && s.weeklyRec && this.isWeeklyBullish(s.weeklyRec.signal)
+      s.weeklyRec && this.isWeeklyBullish(s.weeklyRec.signal)
     );
     return [...activeStocks].sort((a, b) => (b.weeklyRec!.score ?? 0) - (a.weeklyRec!.score ?? 0)).slice(0, 10);
   });
 
   topShortTermStocks = computed(() => {
     // Only return top 10 stocks that have actual BUY/ACCUMULATE actions
-    const activeStocks = this.apiService.stocks().filter(s => 
-      this.isHalalOnly(s) && s.shortTermRec && 
+    const activeStocks = this.apiService.stocks().filter(s =>
+      s.shortTermRec &&
       (s.shortTermRec.action.includes('تجميع') || s.shortTermRec.action.includes('شراء'))
     );
     return [...activeStocks].sort((a, b) => b.quote.changePercent - a.quote.changePercent).slice(0, 10);
   });
 
   topLongTermStocks = computed(() => {
-    const activeStocks = this.apiService.stocks().filter(s => 
-      this.isHalalOnly(s) && s.longTermRec && s.fairValueUpsidePercent > 10
+    const activeStocks = this.apiService.stocks().filter(s =>
+      s.longTermRec && s.fairValueUpsidePercent > 10
     );
     return [...activeStocks].sort((a, b) => b.fairValueUpsidePercent - a.fairValueUpsidePercent).slice(0, 10);
   });
@@ -727,5 +746,21 @@ export class StrategiesComponent {
     if (action.includes('تجميع')) return 'bg-blue-500/20 text-blue-300 border-blue-500/30';
     if (action.includes('تخفيف')) return 'bg-rose-500/20 text-rose-300 border-rose-500/30';
     return 'bg-gray-500/20 text-gray-300 border-gray-500/30';
+  }
+
+  getShariaBadgeLabel(tier?: string, isHalal?: boolean): string {
+    if (tier === 'NON_COMPLIANT' || isHalal === false) return '🔴 غير حلال';
+    if (tier === 'MARGINAL') return '🟡 حدي';
+    return '🟢 حلال';
+  }
+
+  getShariaBadgeClass(tier?: string, isHalal?: boolean): string {
+    if (tier === 'NON_COMPLIANT' || isHalal === false) {
+      return 'bg-rose-500/15 text-rose-300 border-rose-500/30';
+    }
+    if (tier === 'MARGINAL') {
+      return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+    }
+    return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
   }
 }
