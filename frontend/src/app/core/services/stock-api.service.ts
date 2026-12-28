@@ -83,6 +83,8 @@ export class StockApiService {
   public usdEgp = signal<number>(49.80);
   public selectedSource = signal<DataSource>('tradingview');
   public loading = signal<boolean>(false);
+  public backgroundRefreshing = signal<boolean>(false);
+  public autoRefreshEnabled = signal<boolean>(true);
   public lastUpdated = signal<Date | null>(null);
   public isUsingCache = signal<boolean>(false);
   public fairValueComparisons = signal<FairValueComparisonResult[]>([]);
@@ -102,9 +104,79 @@ export class StockApiService {
     if (savedSource && ['tradingview', 'investing', 'yahoo', 'eodhd'].includes(savedSource)) {
       this.selectedSource.set(savedSource);
     }
+    const savedAuto = localStorage.getItem('egx_auto_refresh_enabled');
+    if (savedAuto === 'false') {
+      this.autoRefreshEnabled.set(false);
+    }
     this.initFromCache();
     this.loadMarketData();
     this.connectWebSocket();
+    this.startAutoRefresh();
+  }
+
+  public toggleAutoRefresh(): void {
+    const next = !this.autoRefreshEnabled();
+    this.autoRefreshEnabled.set(next);
+    try {
+      localStorage.setItem('egx_auto_refresh_enabled', String(next));
+    } catch (_) {}
+    if (next && !this.loading() && !this.backgroundRefreshing()) {
+      this.loadMarketData(true, false, true);
+    }
+  }
+
+  private isEgxSessionActive(): boolean {
+    try {
+      const formatter = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Africa/Cairo',
+        weekday: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      });
+      const parts = formatter.formatToParts(new Date());
+      const get = (t: string) => parts.find(p => p.type === t)?.value || '';
+      const weekday = get('weekday');
+      if (!['Sun', 'Mon', 'Tue', 'Wed', 'Thu'].includes(weekday)) return false;
+      const rawHour = Number(get('hour'));
+      const hour = rawHour === 24 ? 0 : rawHour;
+      const minute = Number(get('minute'));
+      const mins = hour * 60 + minute;
+      return mins >= 10 * 60 && mins <= 14 * 60 + 35;
+    } catch {
+      return false;
+    }
+  }
+
+  private startAutoRefresh(): void {
+    if (typeof window === 'undefined') return;
+
+    setInterval(() => {
+      if (
+        !this.autoRefreshEnabled() ||
+        document.visibilityState !== 'visible' ||
+        this.loading() ||
+        this.backgroundRefreshing()
+      ) {
+        return;
+      }
+      const intervalMs = this.isEgxSessionActive() ? 60_000 : 300_000;
+      if (Date.now() - this.lastRefreshTime >= intervalMs) {
+        this.loadMarketData(true, false, true);
+      }
+    }, 15_000);
+
+    document.addEventListener('visibilitychange', () => {
+      if (
+        document.visibilityState === 'visible' &&
+        this.autoRefreshEnabled() &&
+        !this.loading() &&
+        !this.backgroundRefreshing() &&
+        Date.now() - this.lastRefreshTime >= 60_000
+      ) {
+        this.loadMarketData(true, false, true);
+      }
+    });
   }
 
   private wsRetryCount = 0;
@@ -117,10 +189,13 @@ export class StockApiService {
       return;
     }
 
-    // Configurable WebSocket endpoint (supports persistent named Cloudflare Tunnel via localStorage)
-    const wsUrl =
-      localStorage.getItem('EGX_WS_URL') ||
-      'wss://local-stem-obviously-calcium.trycloudflare.com/ws/live-stocks';
+    const customWs = localStorage.getItem('EGX_WS_URL');
+    const isDirectHost = ['20.91.240.54', 'localhost', '127.0.0.1'].includes(window.location.hostname);
+    if (!customWs && !isDirectHost) {
+      return;
+    }
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = customWs || `${protocol}//${window.location.host}/ws/live-stocks`;
 
     try {
       const ws = new WebSocket(wsUrl);
@@ -275,7 +350,7 @@ export class StockApiService {
 
   public isDeepScanning = signal<boolean>(false);
 
-  public async loadMarketData(force: boolean = false, includeRss: boolean = false): Promise<void> {
+  public async loadMarketData(force: boolean = false, includeRss: boolean = false, silent: boolean = false): Promise<void> {
     // Cooldown: skip redundant refreshes unless forced (e.g. after overrides update or manual refresh)
     const now = Date.now();
     if (!force && now - this.lastRefreshTime < this.REFRESH_COOLDOWN_MS) {
@@ -283,7 +358,11 @@ export class StockApiService {
     }
     this.lastRefreshTime = now;
 
-    this.loading.set(true);
+    if (silent) {
+      this.backgroundRefreshing.set(true);
+    } else {
+      this.loading.set(true);
+    }
     if (includeRss) this.isDeepScanning.set(true);
     const source = this.selectedSource();
     const rssQuery = includeRss ? '&rss=true' : '';
@@ -339,7 +418,7 @@ export class StockApiService {
       const results = stockRes.data;
       if (results && results.length > 0) {
         this.applyStockData(results, false);
-        const updateDate = stockRes.timestamp || new Date();
+        const updateDate = new Date();
         this.lastUpdated.set(updateDate);
 
         try {
@@ -363,6 +442,7 @@ export class StockApiService {
       console.warn('Market data fetch error:', backendErr);
     } finally {
       this.loading.set(false);
+      this.backgroundRefreshing.set(false);
       this.isDeepScanning.set(false);
     }
   }

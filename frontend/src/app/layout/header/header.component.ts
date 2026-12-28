@@ -43,7 +43,13 @@ import { StockApiService } from '../../core/services/stock-api.service';
 
             <span class="inline-flex items-center gap-1">تحديث: <strong dir="ltr" class="inline-block text-gray-200">{{ apiService.lastUpdated() | date:'shortTime' }}</strong></span>
             <button (click)="apiService.loadMarketData(true, false)" title="تحديث سريع لحظي (Fast Refresh)" class="hover:text-emeraldAccent transition-colors cursor-pointer">
-              <i class="pi pi-refresh" [class.animate-spin]="apiService.loading() && !apiService.isDeepScanning()"></i>
+              <i class="pi pi-refresh" [class.animate-spin]="(apiService.loading() || apiService.backgroundRefreshing()) && !apiService.isDeepScanning()"></i>
+            </button>
+            <button (click)="apiService.toggleAutoRefresh()"
+                    title="تحديث تلقائي كل دقيقة أثناء الجلسة (اضغط للإيقاف/التشغيل)"
+                    [ngClass]="apiService.autoRefreshEnabled() ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25' : 'bg-darkBg/80 text-gray-400 border-darkBorder hover:text-white'"
+                    class="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-lg border transition-colors cursor-pointer whitespace-nowrap">
+              {{ apiService.autoRefreshEnabled() ? '🟢 تلقائي' : '⏸️ يدوي' }}
             </button>
             <button (click)="apiService.loadDeepMarketData()" title="فحص عميق للأخبار والنتائج المالية المعلنة (Deep News Scan)" class="hover:text-amber-300 transition-colors flex items-center gap-1 text-[11px] bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded-lg border border-amber-500/30 cursor-pointer">
               <i [class]="apiService.isDeepScanning() ? 'pi pi-spin pi-spinner text-amber-400' : 'pi pi-search text-amber-400'"></i>
