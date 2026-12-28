@@ -94,10 +94,14 @@ export async function fetchGoogleSheetOverridesDF(): Promise<Record<string, any>
       let body = '';
       res.on('data', c => body += c);
       res.on('end', () => {
+        const localOverrides = loadEarningsOverrides();
         const lines = body.split('\n').map(l => l.trim()).filter(l => l.length > 0);
-        if (lines.length <= 1) return resolve(loadEarningsOverrides());
+        if (lines.length <= 1) return resolve(localOverrides);
 
-        const overrides: any = loadEarningsOverrides();
+        const STALE_SHEET_MS = 120 * 24 * 3600 * 1000;
+        const nowMs = Date.now();
+        const sheetOverrides: Record<string, any> = {};
+
         for (let i = 1; i < lines.length; i++) {
           const row = parseCSVLineDF(lines[i]);
           const symbol = (row[0] || '').replace(/"/g, '').trim().toUpperCase();
@@ -115,24 +119,48 @@ export async function fetchGoogleSheetOverridesDF(): Promise<Record<string, any>
           const isEstimated = source && /(Estimated|Baseline|TradingView)/i.test(source);
           const isPlaceholderShares = totalShares === 100000000;
           const isPlaceholderProfit = netProfit === 120000000;
+          const updatedMs = updatedAt ? Date.parse(updatedAt) : NaN;
+          const isStaleSheetRow = !Number.isFinite(updatedMs) || (nowMs - updatedMs > STALE_SHEET_MS);
 
-          if (symbol && !isNaN(netProfit) && netProfit > 0 && !isEstimated && !(isPlaceholderShares && isPlaceholderProfit)) {
-            overrides[symbol] = {
-              ...(overrides[symbol] || {}),
+          if (
+            symbol &&
+            !isNaN(netProfit) &&
+            netProfit > 0 &&
+            !isEstimated &&
+            !isStaleSheetRow &&
+            !(isPlaceholderShares && isPlaceholderProfit)
+          ) {
+            sheetOverrides[symbol] = {
               symbol,
-              name: name || (overrides[symbol] && overrides[symbol].name),
+              name: name || (localOverrides[symbol] && (localOverrides[symbol] as any).name),
               netProfit,
               periodMonths,
               totalShares: (!isPlaceholderShares && !isNaN(totalShares) && totalShares > 0) ? totalShares : undefined,
               dps: !isNaN(dps) ? dps : undefined,
               source: source || 'Google Sheet Live Sync',
-              updatedAt: updatedAt || new Date().toISOString().split('T')[0]
+              updatedAt
             };
           }
         }
-        GOOGLE_SHEET_CACHE_DF = overrides;
+
+        // Local audited overrides win unless the Google Sheet row has a strictly newer updatedAt date
+        const merged: Record<string, any> = { ...localOverrides };
+        for (const [sym, sheetOv] of Object.entries(sheetOverrides)) {
+          const localOv = localOverrides[sym];
+          if (!localOv) {
+            merged[sym] = sheetOv;
+          } else {
+            const localMs = localOv.updatedAt ? Date.parse(localOv.updatedAt) : 0;
+            const sheetMs = sheetOv.updatedAt ? Date.parse(sheetOv.updatedAt) : 0;
+            if (sheetMs > localMs) {
+              merged[sym] = { ...localOv, ...sheetOv };
+            }
+          }
+        }
+
+        GOOGLE_SHEET_CACHE_DF = merged;
         GOOGLE_SHEET_CACHE_TIME_DF = Date.now();
-        resolve(overrides);
+        resolve(merged);
       });
     }).on('error', () => resolve(loadEarningsOverrides()));
   });

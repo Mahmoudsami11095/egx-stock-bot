@@ -361,7 +361,12 @@ export function resolveEnrichedFundamentals(
       const annualized = Number(override.netProfit) * (12 / pMonths);
       let candidate = annualized / shares;
       candidate = convertToQuoteCurrency(candidate, override.currency, quoteCurrency, usdEgpRate, currentPrice);
-      if (candidate > 0 && candidate < maxSaneEps) {
+      const divergesFromTvMedium =
+        tvEpsConfidence === 'MEDIUM' &&
+        isFinitePos(tvEps) &&
+        candidate > 0 &&
+        Math.max(candidate, tvEps) / Math.min(candidate, tvEps) > 2.5;
+      if (candidate > 0 && candidate < maxSaneEps && !divergesFromTvMedium) {
         eps = roundEps(candidate, currentPrice);
         epsConfidence = 'HIGH';
         provenance = 'Audited Override';
@@ -395,7 +400,12 @@ export function resolveEnrichedFundamentals(
       usdEgpRate,
       currentPrice
     );
-    if (candidate > 0 && candidate < maxSaneEps) {
+    const divergesFromTvMedium =
+      tvEpsConfidence === 'MEDIUM' &&
+      isFinitePos(tvEps) &&
+      candidate > 0 &&
+      Math.max(candidate, tvEps) / Math.min(candidate, tvEps) > 2.5;
+    if (candidate > 0 && candidate < maxSaneEps && !divergesFromTvMedium) {
       eps = roundEps(candidate, currentPrice);
       epsConfidence = 'HIGH';
       provenance = 'Stockastic LTM';

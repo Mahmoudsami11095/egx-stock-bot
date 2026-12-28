@@ -25,7 +25,7 @@
   "HRHO": { "symbol": "HRHO", "netIncome": 3800000000, "revenue": 16500000000, "grossProfit": 7200000000, "eps": 2.60, "peRatio": 10.0, "period": "آخر 12 شهرًا (Stockastic LTM)", "currency": "EGP" },
   "AUTO": { "symbol": "AUTO", "netIncome": 2900000000, "revenue": 42000000000, "grossProfit": 6800000000, "eps": 2.65, "peRatio": 5.6, "period": "آخر 12 شهرًا (Stockastic LTM)", "currency": "EGP" },
   "JUFO": { "symbol": "JUFO", "netIncome": 2450000000, "revenue": 24000000000, "grossProfit": 6200000000, "eps": 2.60, "peRatio": 12.3, "period": "آخر 12 شهرًا (Stockastic LTM)", "currency": "EGP" },
-  "DOMT": { "symbol": "DOMT", "netIncome": 820000000, "revenue": 10500000000, "grossProfit": 2100000000, "eps": 2.89, "peRatio": 9.0, "period": "آخر 12 شهرًا (Stockastic LTM)", "currency": "EGP" },
+  "DOMT": { "symbol": "DOMT", "netIncome": 820000000, "revenue": 10500000000, "grossProfit": 2100000000, "eps": 0.46, "peRatio": 9.0, "period": "آخر 12 شهرًا (Stockastic LTM)", "currency": "EGP" },
   "EFID": { "symbol": "EFID", "netIncome": 1650000000, "revenue": 15000000000, "grossProfit": 3600000000, "eps": 1.66, "peRatio": 10.5, "period": "آخر 12 شهرًا (Stockastic LTM)", "currency": "EGP" },
   "OBRI": { "symbol": "OBRI", "netIncome": 1250000000, "revenue": 8400000000, "grossProfit": 2800000000, "eps": 1.85, "peRatio": 12.0, "period": "آخر 12 شهرًا (Stockastic LTM)", "currency": "EGP" },
   "RMDA": { "symbol": "RMDA", "netIncome": 480000000, "revenue": 3200000000, "grossProfit": 1400000000, "eps": 0.32, "peRatio": 9.4, "period": "آخر 12 شهرًا (Stockastic LTM)", "currency": "EGP" },

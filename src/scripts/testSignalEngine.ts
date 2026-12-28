@@ -1833,6 +1833,28 @@ async function runTests(): Promise<void> {
       !comiFund.missing.includes('debtToEquity') && (comiFund.score ?? 0) > 20,
       `Expected COMI canonical Banks D/E exemption & positive fundamental score, got ${comiFund.score}`
     );
+
+    // 44i. Reject wildly divergent (>2.5x) stale override & Stockastic when live TV MEDIUM EPS exists
+    const arccEnriched = resolveEnrichedFundamentals({
+      symbol: 'ARCC',
+      currentPrice: 55.48,
+      totalShares: 374_900_000,
+      tvEps: 9.33,
+      tvEpsConfidence: 'MEDIUM',
+      override: { netProfit: 780_000_000, periodMonths: 12, totalShares: 378_700_000, source: 'Audited FY2025' },
+    });
+    assert.strictEqual(arccEnriched.eps, 9.33, `Expected ARCC to reject divergent 2.06 override, got ${arccEnriched.eps}`);
+    assert.strictEqual(arccEnriched.provenance, 'TradingView TTM');
+
+    const domtEnriched = resolveEnrichedFundamentals({
+      symbol: 'DOMT',
+      currentPrice: 23.1,
+      tvEps: 0.46,
+      tvEpsConfidence: 'MEDIUM',
+      stockasticEntry: { symbol: 'DOMT', eps: 2.89, currency: 'EGP' },
+    });
+    assert.strictEqual(domtEnriched.eps, 0.46, `Expected DOMT to reject divergent 2.89 Stockastic, got ${domtEnriched.eps}`);
+    assert.strictEqual(domtEnriched.provenance, 'TradingView TTM');
   });
 
   if (prevVercel === undefined) delete process.env.VERCEL;
