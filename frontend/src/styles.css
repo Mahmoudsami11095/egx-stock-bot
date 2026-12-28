@@ -13,6 +13,13 @@ html, body {
   min-height: 100vh;
 }
 
+body {
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+}
+
 /* Glassmorphism custom utilities */
 .glass-card {
   background: rgba(17, 24, 39, 0.75);

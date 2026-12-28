@@ -6,3 +6,22 @@ logs/
 
 .vercel
 .env*
+
+
+# Android signing secrets & local builds (NEVER commit)
+*.keystore
+*.jks
+*.p12
+*.pem
+keystore.properties
+
+# Capacitor Android workspace generated artifacts
+mobile/node_modules/
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/local.properties
+mobile/android/app/src/main/assets/public/
+mobile/android/capacitor-cordova-android-plugins/
+*.apk
+*.aab

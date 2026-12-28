@@ -1,8 +1,9 @@
-import { Component } from '@angular/core';
+import { Component, OnInit, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { RouterOutlet } from '@angular/router';
 import { HeaderComponent } from './layout/header/header.component';
 import { AiChatbotComponent } from './shared/components/ai-chatbot/ai-chatbot.component';
+import { CapacitorBridgeService } from './core/services/capacitor-bridge.service';
 
 @Component({
   selector: 'app-root',
@@ -43,6 +44,11 @@ import { AiChatbotComponent } from './shared/components/ai-chatbot/ai-chatbot.co
     </div>
   `
 })
-export class AppComponent {
+export class AppComponent implements OnInit {
+  private readonly capacitorBridge = inject(CapacitorBridgeService);
   public currentYear = new Date().getFullYear();
+
+  ngOnInit(): void {
+    this.capacitorBridge.initNativeApp();
+  }
 }

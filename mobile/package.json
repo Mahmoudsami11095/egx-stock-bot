@@ -1,0 +1,24 @@
+{
+  "name": "egx-stocks-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Capacitor Android packaging workspace for EGX Stocks",
+  "scripts": {
+    "assets": "node scripts/generate-assets.mjs && npx capacitor-assets generate --android",
+    "sync": "npx cap sync android",
+    "build:web": "npm --prefix ../frontend run build",
+    "prepare:android": "npm run build:web && npm run sync"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/app": "^9.0.3",
+    "@capacitor/core": "^9.2.1",
+    "@capacitor/splash-screen": "^9.0.3",
+    "@capacitor/status-bar": "^9.0.4"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "^4.0.0",
+    "@capacitor/cli": "^9.2.1",
+    "sharp": "^0.35.6"
+  }
+}
