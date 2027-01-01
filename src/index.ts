@@ -1,4 +1,5 @@
 import path from 'path';
+import zlib from 'zlib';
 import express from 'express';
 import { StateManager } from './services/stateManager';
 import { DataFetcherService } from './services/dataFetcher';
@@ -96,10 +97,33 @@ async function bootstrap() {
   egxLiveScraper.start(watchlist);
 
   // REST API Endpoints for Angular SPA
+  const stocksApiCache = new Map<string, { json: string; gzip: Buffer; ts: number }>();
+  const STOCKS_API_CACHE_TTL_MS = 30_000;
+
   app.get('/api/stocks', async (req, res) => {
     try {
       const source = (req.query.source as any) || 'tradingview';
       const useOverrides = req.query.use_overrides === 'true';
+      const bypassCache = req.query.force === 'true' || req.query.rss === 'true';
+      const cacheKey = `${source}:${useOverrides}`;
+      const acceptsGzip = String(req.headers['accept-encoding'] || '').toLowerCase().includes('gzip');
+
+      const sendPayload = (payload: { json: string; gzip: Buffer; ts: number }) => {
+        res.setHeader('X-Data-Timestamp', String(payload.ts));
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        if (acceptsGzip) {
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Vary', 'Accept-Encoding');
+          return res.send(payload.gzip);
+        }
+        return res.send(payload.json);
+      };
+
+      const cached = stocksApiCache.get(cacheKey);
+      if (!bypassCache && cached && Date.now() - cached.ts < STOCKS_API_CACHE_TTL_MS) {
+        return sendPayload(cached);
+      }
+
       if (dataFetcher.getMarketRegime() === 'UNKNOWN') {
         await dataFetcher.detectMarketRegime();
       }
@@ -141,7 +165,10 @@ async function bootstrap() {
 
         results.push(analysis);
       }
-      res.json(results);
+      const json = JSON.stringify(results);
+      const entry = { json, gzip: zlib.gzipSync(json), ts: Date.now() };
+      stocksApiCache.set(cacheKey, entry);
+      return sendPayload(entry);
     } catch (err: any) {
       logger.error(`Error in /api/stocks: ${err}`);
       res.status(500).json({ error: err.message });

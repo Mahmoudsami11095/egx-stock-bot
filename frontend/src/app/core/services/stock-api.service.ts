@@ -1,6 +1,7 @@
 import { Injectable, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { StockAnalysisResult, GoldPrices, DataSource, IntradayTrade, FairValueComparisonResult, PriceComparisonResult, SectorRotationResponse } from '../models/stock.model';
+import { isNativeCapacitorPlatform } from './capacitor-bridge.service';
 
 const STORAGE_KEY = 'egx_stocks_live_cache_v5';
 const STORAGE_TIME_KEY = 'egx_stocks_cache_timestamp_v5';
@@ -190,6 +191,9 @@ export class StockApiService {
     }
 
     const customWs = localStorage.getItem('EGX_WS_URL');
+    if (!customWs && isNativeCapacitorPlatform()) {
+      return;
+    }
     const isDirectHost = ['20.91.240.54', 'localhost', '127.0.0.1'].includes(window.location.hostname);
     if (!customWs && !isDirectHost) {
       return;
