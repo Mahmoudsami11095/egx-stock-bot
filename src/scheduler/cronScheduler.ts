@@ -73,7 +73,7 @@ export class CronSchedulerService {
         '35 14 * * 0-4',
         async () => {
           try {
-            if (this.intradayTracker.getOpenTrades().length === 0) return;
+            if (this.intradayTracker.getOpenTrades('INTRADAY').length === 0) return;
             const watchlist = this.stateManager.getWatchlist();
             const batchResults = await this.dataFetcher.getBatchQuoteAndIndicators(watchlist);
             const priceMap = new Map<string, { price: number; nameAr?: string }>();

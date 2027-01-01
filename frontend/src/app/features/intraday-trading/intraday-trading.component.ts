@@ -509,9 +509,9 @@ type ActiveTab = 'SIGNALS' | 'OPEN_TRADES' | 'CLOSED_TRADES';
             <div class="space-y-2">
               <div class="grid grid-cols-2 gap-1.5 text-[10px] text-gray-400 bg-darkCard/50 p-2 rounded-lg border border-darkBorder/40">
                 <div>
-                  <span class="block text-emerald-400/90 font-bold">هدف الإغلاق (TP1)</span>
-                  <strong class="text-emerald-400 text-xs">{{ trade.tp1 || trade.targetPrice }}</strong>
-                  <span class="opacity-80 mr-1">(+{{ getPercentage(trade.entryPrice, trade.tp1 || trade.targetPrice) }}%)</span>
+                  <span class="block text-emerald-400/90 font-bold">{{ trade.tp1Hit ? 'الهدف التالي (TP2)' : 'هدف الإغلاق (TP1)' }}</span>
+                  <strong class="text-emerald-400 text-xs">{{ trade.tp1Hit ? trade.targetPrice : (trade.tp1 || trade.targetPrice) }}</strong>
+                  <span class="opacity-80 mr-1">(+{{ getPercentage(trade.entryPrice, trade.tp1Hit ? trade.targetPrice : (trade.tp1 || trade.targetPrice)) }}%)</span>
                 </div>
                 <div class="text-left">
                   <span class="block text-rose-400/90 font-bold">وقف الخسارة (SL)</span>
@@ -614,9 +614,9 @@ type ActiveTab = 'SIGNALS' | 'OPEN_TRADES' | 'CLOSED_TRADES';
                   </span>
                 </td>
                 <td class="p-4">
-                  <span [class]="trade.status === 'CLOSED_TARGET_HIT' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' : (trade.status === 'CLOSED_EOD' ? 'bg-cyan-500/10 text-cyan-300 border-cyan-500/20' : 'bg-rose-500/10 text-rose-400 border-rose-500/20')"
+                  <span [class]="trade.status === 'CLOSED_TARGET_HIT' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' : (trade.status === 'CLOSED_EOD' ? 'bg-cyan-500/10 text-cyan-300 border-cyan-500/20' : (trade.tp1Hit && (trade.pnlPercentage || 0) >= 0 ? 'bg-cyan-500/10 text-cyan-300 border-cyan-500/20' : 'bg-rose-500/10 text-rose-400 border-rose-500/20'))"
                         class="text-xs font-bold px-2.5 py-1 rounded-full border whitespace-nowrap">
-                    {{ trade.status === 'CLOSED_TARGET_HIT' ? '🎯 تحقيق TP1' : (trade.status === 'CLOSED_EOD' ? '🏁 إغلاق الجلسة' : '🚨 وقف خسارة') }}
+                    {{ trade.status === 'CLOSED_TARGET_HIT' ? (trade.tp1Hit ? '🎯 تحقيق TP2' : '🎯 تحقيق TP1') : (trade.status === 'CLOSED_EOD' ? '🏁 إغلاق الجلسة' : (trade.tp1Hit && (trade.pnlPercentage || 0) >= 0 ? '🛡️ تعادل بعد TP1' : '🚨 وقف خسارة')) }}
                   </span>
                 </td>
                 <td class="p-4 text-gray-300 font-bold">{{ trade.entryPrice }} ج.م</td>

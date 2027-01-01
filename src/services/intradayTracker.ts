@@ -33,14 +33,26 @@ interface StrategyOpenCandidate {
   minAdvEgp: number;
   blockedVetoes: string[];
   requireMinTpGainRatio?: number;
+  requireMinRrTp1?: number;
 }
 
 export class IntradayTrackerService {
   private filePath: string;
   private trades: IntradayTrade[] = [];
-  private closeFullAtTp1: boolean;
+  private closeFullAtTp1Override?: boolean;
+  private autoCloseAtSessionEndOverride?: boolean;
+  private maxConcurrentStrategiesPerSymbol: number;
+  private halalOnlyAutoTrades: boolean;
 
-  constructor(customFilePath?: string, options?: { closeFullAtTp1?: boolean }) {
+  constructor(
+    customFilePath?: string,
+    options?: {
+      closeFullAtTp1?: boolean;
+      autoCloseAtSessionEnd?: boolean;
+      maxConcurrentStrategiesPerSymbol?: number;
+      halalOnlyAutoTrades?: boolean;
+    }
+  ) {
     if (customFilePath) {
       this.filePath = customFilePath;
     } else {
@@ -52,12 +64,38 @@ export class IntradayTrackerService {
         this.filePath = path.join('/tmp', 'intraday_trades.json');
       }
     }
-    this.closeFullAtTp1 =
-      options?.closeFullAtTp1 ??
-      (signalEngineConfig as any).tradeTracking?.closeFullAtTp1 ??
-      (signalEngineConfig as any).intraday?.closeFullAtTp1 ??
-      true;
+    this.closeFullAtTp1Override = options?.closeFullAtTp1;
+    this.autoCloseAtSessionEndOverride = options?.autoCloseAtSessionEnd;
+    this.maxConcurrentStrategiesPerSymbol =
+      options?.maxConcurrentStrategiesPerSymbol ??
+      (signalEngineConfig as any).tradeTracking?.maxConcurrentStrategiesPerSymbol ??
+      1;
+    this.halalOnlyAutoTrades =
+      options?.halalOnlyAutoTrades ??
+      (process.env.AUTO_TRADE_HALAL_ONLY === 'true' ||
+        ((signalEngineConfig as any).tradeTracking?.halalOnlyAutoTrades ?? false));
     this.loadTrades();
+  }
+
+  private isCloseFullAtTp1(strategy: TradeStrategy): boolean {
+    if (this.closeFullAtTp1Override !== undefined) {
+      return this.closeFullAtTp1Override;
+    }
+    const cfg = signalEngineConfig as any;
+    if (strategy === 'SWING') {
+      return cfg.tradeTracking?.swing?.closeFullAtTp1 ?? cfg.tradeTracking?.closeFullAtTp1 ?? false;
+    }
+    if (strategy === 'WEEKLY') {
+      return cfg.tradeTracking?.weekly?.closeFullAtTp1 ?? cfg.tradeTracking?.closeFullAtTp1 ?? true;
+    }
+    return cfg.intraday?.closeFullAtTp1 ?? cfg.tradeTracking?.closeFullAtTp1 ?? true;
+  }
+
+  private isAutoCloseAtSessionEnd(): boolean {
+    return (
+      this.autoCloseAtSessionEndOverride ??
+      ((signalEngineConfig as any).intraday?.autoCloseAtSessionEnd ?? true)
+    );
   }
 
   private getStrategy(trade: IntradayTrade): TradeStrategy {
@@ -195,8 +233,7 @@ export class IntradayTrackerService {
     now: Date = new Date(),
     force: boolean = false
   ): Promise<number> {
-    const autoCloseAtSessionEnd: boolean =
-      (signalEngineConfig as any).intraday?.autoCloseAtSessionEnd ?? false;
+    const autoCloseAtSessionEnd = this.isAutoCloseAtSessionEnd();
     if (!force && !autoCloseAtSessionEnd) {
       return 0;
     }
@@ -263,10 +300,10 @@ export class IntradayTrackerService {
     const displayName = escapeHtml(nameAr || symbol);
     const beBufferPct = (signalEngineConfig as any).intraday?.breakevenBufferPercent ?? 0.3;
 
-    // Optional staged TP1 partial exit (50% out) ONLY when closeFullAtTp1 is disabled for INTRADAY
+    // Optional staged TP1 partial exit (50% out) when closeFullAtTp1 is disabled for this strategy
+    const fullCloseAtTp1 = this.isCloseFullAtTp1(strategy);
     if (
-      !this.closeFullAtTp1 &&
-      strategy === 'INTRADAY' &&
+      !fullCloseAtTp1 &&
       !openTrade.tp1Hit &&
       openTrade.tp1 &&
       openTrade.tp2 &&
@@ -286,13 +323,14 @@ export class IntradayTrackerService {
       openTrade.targetPrice = openTrade.tp2;
       const tp1GainPct = (((currentPrice - openTrade.entryPrice) / openTrade.entryPrice) * 100).toFixed(2);
       logger.info(
-        `✅ [Intraday TP1] ${symbol} hit TP1 @ ${currentPrice} (+${tp1GainPct}%) — Stop raised to breakeven ${openTrade.stopLossPrice}, next target TP2 ${openTrade.tp2}`
+        `✅ [${strategy} TP1] ${symbol} hit TP1 @ ${currentPrice} (+${tp1GainPct}%) — Stop raised to breakeven ${openTrade.stopLossPrice}, next target TP2 ${openTrade.tp2}`
       );
 
       const message = `
-✅ <b>تحقيق الهدف الأول (TP1) — جني 50% ورفع الوقف لنقطة التعادل!</b> 🟢
+${meta.emoji} <b>تحقيق الهدف الأول (TP1) لصفقة ${meta.labelAr} — جني 50% ورفع الوقف لنقطة التعادل!</b> 🟢
 
 💎 سهم: <b>${escapeHtml(symbol)}</b> (${displayName})
+🕌 التوافق الشرعي: <b>${escapeHtml(openTrade.shariaStatusText || this.getShariaBadge(openTrade))}</b>
 💵 سعر الدخول: <code>${openTrade.entryPrice} ج.م</code>
 🎯 سعر TP1 المحقق: <code>${currentPrice} ج.م</code> (<b>+${tp1GainPct}%</b>)
 🛡️ وقف الخسارة الجديد (التعادل): <code>${openTrade.stopLossPrice} ج.م</code>
@@ -302,9 +340,9 @@ export class IntradayTrackerService {
       return true;
     }
 
-    // Full 100% close at TP1 (default) or SL
+    // Full 100% close at TP1 (when enabled for strategy), TP2 (after TP1 hit), or SL
     const effectiveTarget =
-      !openTrade.tp1Hit && this.closeFullAtTp1 && openTrade.tp1
+      !openTrade.tp1Hit && fullCloseAtTp1 && openTrade.tp1
         ? openTrade.tp1
         : openTrade.targetPrice;
 
@@ -319,18 +357,19 @@ export class IntradayTrackerService {
 
     if (targetHit) {
       openTrade.status = 'CLOSED_TARGET_HIT';
+      const targetLabel = openTrade.tp1Hit ? 'الهدف الثاني (TP2)' : 'الهدف الأول (TP1)';
       logger.info(
-        `🎯 [${strategy}] TP1 Hit for ${symbol}: Price ${currentPrice} >= Target ${effectiveTarget} (+${openTrade.pnlPercentage}%)`
+        `🎯 [${strategy}] ${openTrade.tp1Hit ? 'TP2' : 'TP1'} Hit for ${symbol}: Price ${currentPrice} >= Target ${effectiveTarget} (+${openTrade.pnlPercentage}%)`
       );
 
       const message = `
-${meta.emoji} <b>تم تحقيق الهدف الأول (TP1) وإغلاق صفقة ${meta.labelAr} لـ ${escapeHtml(symbol)}!</b> 🟢
+${openTrade.tp1Hit ? '🎯' : meta.emoji} <b>تم تحقيق ${targetLabel} وإغلاق صفقة ${meta.labelAr} لـ ${escapeHtml(symbol)}!</b> 🟢
 
 💰 سهم: <b>${escapeHtml(symbol)}</b> (${displayName})
 🕌 التوافق الشرعي: <b>${escapeHtml(openTrade.shariaStatusText || this.getShariaBadge(openTrade))}</b>
 💵 سعر الدخول: <code>${openTrade.entryPrice} ج.م</code>
 🚀 سعر الإغلاق: <code>${currentPrice} ج.م</code>
-🎯 الهدف المحقق (TP1): <code>${effectiveTarget} ج.م</code>
+🎯 الهدف المحقق (${openTrade.tp1Hit ? 'TP2' : 'TP1'}): <code>${effectiveTarget} ج.م</code>
 📉 وقف الخسارة (SL): <code>${openTrade.stopLossPrice} ج.م</code>
 📊 نسبة الربح: <b>+${openTrade.pnlPercentage}%</b> 📈
 ⏰ وقت الفتح: <i>${new Date(openTrade.entryTime).toLocaleString('ar-EG')}</i>
@@ -338,23 +377,43 @@ ${meta.emoji} <b>تم تحقيق الهدف الأول (TP1) وإغلاق صفق
       await telegramBot.broadcastRawMessage(message);
     } else {
       openTrade.status = 'CLOSED_STOP_LOSS_HIT';
-      logger.info(
-        `🚨 [${strategy}] Stop Loss Hit for ${symbol}: Price ${currentPrice} <= Stop Loss ${openTrade.stopLossPrice} (${openTrade.pnlPercentage}%)`
-      );
+      const isProtectedExit = Boolean(openTrade.tp1Hit && openTrade.pnlPercentage >= 0);
+      if (isProtectedExit) {
+        logger.info(
+          `🛡️ [${strategy}] Breakeven Stop Hit after TP1 for ${symbol}: Price ${currentPrice} <= Stop ${openTrade.stopLossPrice} (+${openTrade.pnlPercentage}%)`
+        );
 
-      const message = `
+        const message = `
+🛡️ <b>إغلاق النصف المتبقي عند وقف التعادل بعد تحقيق TP1 (${meta.labelAr}) لـ ${escapeHtml(symbol)}!</b> 🟢
+
+💼 سهم: <b>${escapeHtml(symbol)}</b> (${displayName})
+🕌 التوافق الشرعي: <b>${escapeHtml(openTrade.shariaStatusText || this.getShariaBadge(openTrade))}</b>
+💵 سعر الدخول: <code>${openTrade.entryPrice} ج.م</code>
+🔚 سعر الإغلاق: <code>${currentPrice} ج.م</code>
+🛡️ وقف التعادل (SL): <code>${openTrade.stopLossPrice} ج.م</code>
+📊 إجمالي النتيجة (50% TP1 + 50% تعادل): <b>+${openTrade.pnlPercentage}%</b>
+⏰ وقت الفتح: <i>${new Date(openTrade.entryTime).toLocaleString('ar-EG')}</i>
+`.trim();
+        await telegramBot.broadcastRawMessage(message);
+      } else {
+        logger.info(
+          `🚨 [${strategy}] Stop Loss Hit for ${symbol}: Price ${currentPrice} <= Stop Loss ${openTrade.stopLossPrice} (${openTrade.pnlPercentage}%)`
+        );
+
+        const message = `
 🚨 <b>تم تفعيل وقف الخسارة (${meta.labelAr}) لـ ${escapeHtml(symbol)}!</b> 🔴
 
 📉 سهم: <b>${escapeHtml(symbol)}</b> (${displayName})
 🕌 التوافق الشرعي: <b>${escapeHtml(openTrade.shariaStatusText || this.getShariaBadge(openTrade))}</b>
 💵 سعر الدخول: <code>${openTrade.entryPrice} ج.م</code>
 💔 سعر الإغلاق: <code>${currentPrice} ج.م</code>
-🎯 الهدف المفقود (TP1): <code>${effectiveTarget} ج.م</code>
+🎯 الهدف المفقود (${openTrade.tp1Hit ? 'TP2' : 'TP1'}): <code>${effectiveTarget} ج.م</code>
 📉 وقف الخسارة (SL): <code>${openTrade.stopLossPrice} ج.م</code>
 📊 نسبة الخسارة: <b>${openTrade.pnlPercentage}%</b> 📉
 ⏰ وقت الفتح: <i>${new Date(openTrade.entryTime).toLocaleString('ar-EG')}</i>
 `.trim();
-      await telegramBot.broadcastRawMessage(message);
+        await telegramBot.broadcastRawMessage(message);
+      }
     }
 
     return true;
@@ -385,6 +444,14 @@ ${meta.emoji} <b>تم تحقيق الهدف الأول (TP1) وإغلاق صفق
       return false;
     }
 
+    if (c.requireMinRrTp1) {
+      const risk = entryPrice - stopLossPrice;
+      const rrTp1 = risk > 0 ? ((c.tp1 ?? targetPrice) - entryPrice) / risk : 0;
+      if (rrTp1 + 1e-6 < c.requireMinRrTp1) {
+        return false;
+      }
+    }
+
     const adv = (analysis.quote.avgVolume || 0) * currentPrice;
     if (currentPrice < c.minPriceEgp || (adv > 0 && adv < c.minAdvEgp)) {
       return false;
@@ -392,6 +459,11 @@ ${meta.emoji} <b>تم تحقيق الهدف الأول (TP1) وإغلاق صفق
 
     // Do not open duplicate position for the same (symbol, strategy)
     if (this.getOpenTradeBySymbolAndStrategy(symbol, strategy)) {
+      return false;
+    }
+
+    // Cross-strategy per-symbol exposure cap
+    if (this.getOpenTradesBySymbol(symbol).length >= this.maxConcurrentStrategiesPerSymbol) {
       return false;
     }
 
@@ -432,6 +504,9 @@ ${meta.emoji} <b>تم تحقيق الهدف الأول (TP1) وإغلاق صفق
 
     const shariaTier = (analysis.shariaTier || analysis.shariaInfo?.tier || 'COMPLIANT') as IntradayTrade['shariaTier'];
     const isHalal = analysis.shariaInfo ? analysis.shariaInfo.isHalal : shariaTier !== 'NON_COMPLIANT';
+    if (this.halalOnlyAutoTrades && (shariaTier === 'NON_COMPLIANT' || !isHalal)) {
+      return false;
+    }
     const shariaStatusText =
       analysis.shariaInfo?.statusText || this.getShariaBadge({ shariaTier, isHalal });
 
@@ -460,10 +535,11 @@ ${meta.emoji} <b>تم تحقيق الهدف الأول (TP1) وإغلاق صفق
     logger.info(`🆕 [${strategy}] Opened new trade recommendation for ${symbol} @ ${entryPrice} (TP1: ${newTrade.tp1}, SL: ${stopLossPrice})`);
 
     const meta = this.getStrategyMeta(strategy);
+    const fullCloseAtTp1 = this.isCloseFullAtTp1(strategy);
     const tp1Percent = newTrade.tp1 ? (((newTrade.tp1 - entryPrice) / entryPrice) * 100).toFixed(2) : '0.00';
     const tp2Line =
       c.tp2 && c.tp2 > (newTrade.tp1 || entryPrice)
-        ? `\n• هدف 2 (مرجعي): <code>${c.tp2} ج.م</code> (+${(((c.tp2 - entryPrice) / entryPrice) * 100).toFixed(2)}%)`
+        ? `\n• ${fullCloseAtTp1 ? 'هدف 2 (مرجعي)' : 'هدف 2 (TP2 — إغلاق المتبقي 50%)'}: <code>${c.tp2} ج.م</code> (+${(((c.tp2 - entryPrice) / entryPrice) * 100).toFixed(2)}%)`
         : '';
     const tp3Line =
       c.tp3 && c.tp3 > (c.tp2 || newTrade.tp1 || entryPrice)
@@ -471,7 +547,7 @@ ${meta.emoji} <b>تم تحقيق الهدف الأول (TP1) وإغلاق صفق
         : '';
     const slPercent = (((stopLossPrice - entryPrice) / entryPrice) * 100).toFixed(2);
     const risk = Math.max(0.01, entryPrice - stopLossPrice);
-    const rr = ((targetPrice - entryPrice) / risk).toFixed(2);
+    const rr = (((newTrade.tp1 ?? targetPrice) - entryPrice) / risk).toFixed(2);
     const signalEmoji = signal === 'STRONG_BUY' ? '🔥 شراء قوي' : '🟢 شراء';
     const topReasons = c.reasons.slice(0, 3);
 
@@ -482,6 +558,13 @@ ${meta.emoji} <b>تم تحقيق الهدف الأول (TP1) وإغلاق صفق
         ? '📅 <b>فتح صفقة تداول أسبوعي جديدة (1-4 أسابيع)!</b>'
         : '🆕 <b>توصية مضاربة لحظية جديدة!</b> 🚀';
 
+    const targetSectionTitle = fullCloseAtTp1
+      ? '🎯 <b>هدف الإغلاق التلقائي:</b>'
+      : '🎯 <b>خطة جني الأرباح التدريجية:</b>';
+    const tp1LineLabel = fullCloseAtTp1
+      ? 'هدف 1 (TP1 — إغلاق كامل 100%)'
+      : 'هدف 1 (TP1 — جني 50% ورفع الوقف للتعادل)';
+
     const message = `
 ${headerTitle}
 
@@ -491,8 +574,8 @@ ${headerTitle}
 📊 الإشارة: <b>${signalEmoji}</b>
 💵 سعر الدخول: <code>${entryPrice} ج.م</code>
 
-🎯 <b>هدف الإغلاق التلقائي:</b>
-• هدف 1 (TP1 — إغلاق كامل 100%): <code>${newTrade.tp1} ج.م</code> (+${tp1Percent}%)${tp2Line}${tp3Line}
+${targetSectionTitle}
+• ${tp1LineLabel}: <code>${newTrade.tp1} ج.م</code> (+${tp1Percent}%)${tp2Line}${tp3Line}
 
 📉 وقف الخسارة (SL): <code>${stopLossPrice} ج.م</code> (${slPercent}%)
 ⚖️ نسبة العائد للمخاطرة (TP1): <b>1:${rr}</b>
@@ -517,7 +600,7 @@ ${topReasons.map((r) => `• ${escapeHtml(r)}`).join('\n') || '• زخم تدا
     const trackingCfg = (signalEngineConfig as any).tradeTracking || {};
     const swingCfg = trackingCfg.swing || {};
     const weeklyCfg = trackingCfg.weekly || {};
-    const autoCloseAtSessionEnd: boolean = intradayCfg.autoCloseAtSessionEnd ?? false;
+    const autoCloseAtSessionEnd = this.isAutoCloseAtSessionEnd();
     const todayStr = getCairoDateParts(nowDate).dateStr;
     const nowIso = nowDate.toISOString();
 
@@ -576,17 +659,110 @@ ${topReasons.map((r) => `• ${escapeHtml(r)}`).join('\n') || '• زخم تدا
         !isEgxLateSessionCutoff(nowDate)) ||
         allowOffHours);
 
-    // 4A. Open INTRADAY trades (sorted by intradayScore desc)
+    // 4A. Open SWING (Top Buy Opportunities) trades first (highest priority for per-symbol cap)
+    if (marketOpen && swingCfg.enabled !== false) {
+      const sortedSwing = [...analyses].sort(
+        (a, b) => (b.signalScore ?? -999) - (a.signalScore ?? -999)
+      );
+      const swingFullClose = this.isCloseFullAtTp1('SWING');
+      for (const analysis of sortedSwing) {
+        const sig = analysis.signalType;
+        if (sig !== 'BUY' && sig !== 'STRONG_BUY') continue;
+        const entryPrice = analysis.quote.currentPrice;
+        const tp1 = analysis.suggestedTarget?.target1;
+        const tp2 = analysis.suggestedTarget?.target2;
+        const targetPrice = !swingFullClose && tp1 && tp2 && tp2 > tp1 ? tp2 : tp1;
+        const stopLossPrice = analysis.suggestedStopLoss;
+        if (!tp1 || !targetPrice || !stopLossPrice) continue;
+
+        const opened = await this.tryOpenStrategyTrade(
+          {
+            strategy: 'SWING',
+            analysis,
+            signal: sig,
+            entryPrice,
+            targetPrice,
+            stopLossPrice,
+            tp1,
+            tp2,
+            tp3: analysis.suggestedTarget?.target3,
+            reasons: analysis.reasons || [],
+            maxConcurrent: swingCfg.maxConcurrentOpenTrades ?? 6,
+            maxPerSector: swingCfg.maxOpenTradesPerSector ?? 2,
+            reopenCooldownMinutes: swingCfg.reopenCooldownMinutes ?? 240,
+            banSameDayAfterStop: swingCfg.banSameDayReentryAfterStop ?? true,
+            minPriceEgp: swingCfg.minPriceEgp ?? 1.0,
+            minAdvEgp: swingCfg.minAdvEgp ?? 500_000,
+            blockedVetoes: ['EGX_LIMIT_LOCKED', 'LOW_LIQUIDITY_VETO', 'SUSPENDED_VETO', 'INSUFFICIENT_RR'],
+            requireMinTpGainRatio: 0.01,
+            requireMinRrTp1: swingCfg.minRrTp1 ?? 1.2,
+          },
+          telegramBot,
+          nowDate,
+          todayStr
+        );
+        if (opened) updated = true;
+      }
+    }
+
+    // 4B. Open WEEKLY (1-4 Weeks) trades (sorted by weeklyRec.score desc)
+    if (marketOpen && weeklyCfg.enabled !== false) {
+      const sortedWeekly = [...analyses].sort(
+        (a, b) => (b.weeklyRec?.score ?? -999) - (a.weeklyRec?.score ?? -999)
+      );
+      const weeklyFullClose = this.isCloseFullAtTp1('WEEKLY');
+      for (const analysis of sortedWeekly) {
+        const w = analysis.weeklyRec;
+        if (!w || (w.signal !== 'BUY' && w.signal !== 'STRONG_BUY')) continue;
+        const entryPrice = analysis.quote.currentPrice;
+        const tp1 = w.target1;
+        const tp2 = w.target2;
+        const targetPrice = !weeklyFullClose && tp1 && tp2 && tp2 > tp1 ? tp2 : tp1;
+        const stopLossPrice = w.stopLoss;
+        if (!tp1 || !targetPrice || !stopLossPrice) continue;
+
+        const opened = await this.tryOpenStrategyTrade(
+          {
+            strategy: 'WEEKLY',
+            analysis,
+            signal: w.signal,
+            entryPrice,
+            targetPrice,
+            stopLossPrice,
+            tp1,
+            tp2,
+            reasons: w.reasons || [],
+            maxConcurrent: weeklyCfg.maxConcurrentOpenTrades ?? 6,
+            maxPerSector: weeklyCfg.maxOpenTradesPerSector ?? 2,
+            reopenCooldownMinutes: weeklyCfg.reopenCooldownMinutes ?? 1440,
+            banSameDayAfterStop: weeklyCfg.banSameDayReentryAfterStop ?? true,
+            minPriceEgp: weeklyCfg.minPriceEgp ?? 1.0,
+            minAdvEgp: weeklyCfg.minAdvEgp ?? 500_000,
+            blockedVetoes: ['EGX_LIMIT_LOCKED', 'LOW_LIQUIDITY_VETO', 'SUSPENDED_VETO', 'INSUFFICIENT_RR'],
+            requireMinTpGainRatio: 0.01,
+            requireMinRrTp1: weeklyCfg.minRrTp1 ?? 1.5,
+          },
+          telegramBot,
+          nowDate,
+          todayStr
+        );
+        if (opened) updated = true;
+      }
+    }
+
+    // 4C. Open INTRADAY trades (sorted by intradayScore desc)
     if (canOpenIntraday) {
       const sortedIntraday = [...analyses].sort(
         (a, b) => (b.intradayScore ?? -999) - (a.intradayScore ?? -999)
       );
+      const intradayFullClose = this.isCloseFullAtTp1('INTRADAY');
       for (const analysis of sortedIntraday) {
         const sig = analysis.intradaySignal;
         if (sig !== 'BUY' && sig !== 'STRONG_BUY') continue;
         const entryPrice = analysis.intradayEntry || analysis.quote.currentPrice;
         const tp1 = analysis.intradayTp1 || analysis.intradayTarget;
-        const targetPrice = this.closeFullAtTp1 && tp1 ? tp1 : analysis.intradayTarget;
+        const tp2 = analysis.intradayTp2;
+        const targetPrice = intradayFullClose && tp1 ? tp1 : (tp2 && tp1 && tp2 > tp1 ? tp2 : analysis.intradayTarget);
         const stopLossPrice = analysis.intradayStopLoss;
         if (!targetPrice || !stopLossPrice) continue;
 
@@ -603,99 +779,17 @@ ${topReasons.map((r) => `• ${escapeHtml(r)}`).join('\n') || '• زخم تدا
             targetPrice,
             stopLossPrice,
             tp1,
-            tp2: analysis.intradayTp2,
+            tp2,
             tp3: analysis.intradayTp3,
             reasons: analysis.intradayReasons || [],
             maxConcurrent: intradayCfg.maxConcurrentOpenTrades ?? 4,
             maxPerSector: intradayCfg.maxOpenTradesPerSector ?? 2,
             reopenCooldownMinutes: 30,
             banSameDayAfterStop: intradayCfg.banSameDayReentryAfterStop ?? true,
-            minPriceEgp: intradayCfg.minPriceEgp ?? 2.0,
+            minPriceEgp: intradayCfg.minPriceEgp ?? 3.0,
             minAdvEgp: intradayCfg.minAdvEgp ?? 2_000_000,
             blockedVetoes: ['EGX_LIMIT_LOCKED', 'LOW_LIQUIDITY_VETO', 'SUSPENDED_VETO'],
-          },
-          telegramBot,
-          nowDate,
-          todayStr
-        );
-        if (opened) updated = true;
-      }
-    }
-
-    // 4B. Open SWING (Top Buy Opportunities) trades (sorted by signalScore desc)
-    if (marketOpen && swingCfg.enabled !== false) {
-      const sortedSwing = [...analyses].sort(
-        (a, b) => (b.signalScore ?? -999) - (a.signalScore ?? -999)
-      );
-      for (const analysis of sortedSwing) {
-        const sig = analysis.signalType;
-        if (sig !== 'BUY' && sig !== 'STRONG_BUY') continue;
-        const entryPrice = analysis.quote.currentPrice;
-        const tp1 = analysis.suggestedTarget?.target1;
-        const stopLossPrice = analysis.suggestedStopLoss;
-        if (!tp1 || !stopLossPrice) continue;
-
-        const opened = await this.tryOpenStrategyTrade(
-          {
-            strategy: 'SWING',
-            analysis,
-            signal: sig,
-            entryPrice,
-            targetPrice: tp1,
-            stopLossPrice,
-            tp1,
-            tp2: analysis.suggestedTarget?.target2,
-            tp3: analysis.suggestedTarget?.target3,
-            reasons: analysis.reasons || [],
-            maxConcurrent: swingCfg.maxConcurrentOpenTrades ?? 6,
-            maxPerSector: swingCfg.maxOpenTradesPerSector ?? 2,
-            reopenCooldownMinutes: swingCfg.reopenCooldownMinutes ?? 240,
-            banSameDayAfterStop: swingCfg.banSameDayReentryAfterStop ?? true,
-            minPriceEgp: swingCfg.minPriceEgp ?? 1.0,
-            minAdvEgp: swingCfg.minAdvEgp ?? 500_000,
-            blockedVetoes: ['EGX_LIMIT_LOCKED', 'LOW_LIQUIDITY_VETO', 'SUSPENDED_VETO', 'INSUFFICIENT_RR'],
-            requireMinTpGainRatio: 0.01,
-          },
-          telegramBot,
-          nowDate,
-          todayStr
-        );
-        if (opened) updated = true;
-      }
-    }
-
-    // 4C. Open WEEKLY (1-4 Weeks) trades (sorted by weeklyRec.score desc)
-    if (marketOpen && weeklyCfg.enabled !== false) {
-      const sortedWeekly = [...analyses].sort(
-        (a, b) => (b.weeklyRec?.score ?? -999) - (a.weeklyRec?.score ?? -999)
-      );
-      for (const analysis of sortedWeekly) {
-        const w = analysis.weeklyRec;
-        if (!w || (w.signal !== 'BUY' && w.signal !== 'STRONG_BUY')) continue;
-        const entryPrice = analysis.quote.currentPrice;
-        const tp1 = w.target1;
-        const stopLossPrice = w.stopLoss;
-        if (!tp1 || !stopLossPrice) continue;
-
-        const opened = await this.tryOpenStrategyTrade(
-          {
-            strategy: 'WEEKLY',
-            analysis,
-            signal: w.signal,
-            entryPrice,
-            targetPrice: tp1,
-            stopLossPrice,
-            tp1,
-            tp2: w.target2,
-            reasons: w.reasons || [],
-            maxConcurrent: weeklyCfg.maxConcurrentOpenTrades ?? 6,
-            maxPerSector: weeklyCfg.maxOpenTradesPerSector ?? 2,
-            reopenCooldownMinutes: weeklyCfg.reopenCooldownMinutes ?? 1440,
-            banSameDayAfterStop: weeklyCfg.banSameDayReentryAfterStop ?? true,
-            minPriceEgp: weeklyCfg.minPriceEgp ?? 1.0,
-            minAdvEgp: weeklyCfg.minAdvEgp ?? 500_000,
-            blockedVetoes: ['EGX_LIMIT_LOCKED', 'LOW_LIQUIDITY_VETO', 'SUSPENDED_VETO', 'INSUFFICIENT_RR'],
-            requireMinTpGainRatio: 0.01,
+            requireMinRrTp1: intradayCfg.minRr ?? 1.5,
           },
           telegramBot,
           nowDate,

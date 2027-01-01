@@ -90,8 +90,10 @@ export function computeIntradayRecommendation(
   const overheadMaBufferPct: number = cfg.overheadMaBufferPercent ?? 1.5;
   const riskOffMarketBreadthPct: number = cfg.riskOffMarketBreadthPercent ?? 35;
   const blockDistSectorBreadthPct: number = cfg.blockDistributionSectorBreadthPercent ?? 30;
-  const maxDailyAtrPctForBuy: number = cfg.maxDailyAtrPercentForBuy ?? 4.2;
-  const minStopAtrMultiple: number = cfg.minStopAtrMultiple ?? 0.5;
+  const maxDailyAtrPctForBuy: number = cfg.maxDailyAtrPercentForBuy ?? 3.2;
+  const minStopAtrMultiple: number = cfg.minStopAtrMultiple ?? 0.85;
+  const openingCooldownMinutes: number = cfg.openingCooldownMinutes ?? 45;
+  const closeFullAtTp1: boolean = cfg.closeFullAtTp1 ?? true;
 
   const price = quote.currentPrice;
   const dayHigh = quote.dayHigh || price;
@@ -359,15 +361,21 @@ export function computeIntradayRecommendation(
       intradayReasons.push(
         `🛑 السعر ممتد لحظياً (+${distAboveVwapPct.toFixed(1)}% أعلى VWAP / +${chg.toFixed(1)}% اليوم) — لا تطارد الصعود.`
       );
-    } else if (intradayRiskReward < minRr && rrTp2 < minRrTp2) {
+    } else if (closeFullAtTp1 ? intradayRiskReward < minRr : intradayRiskReward < minRr && rrTp2 < minRrTp2) {
       intradaySignal = 'NEUTRAL';
       intradayReasons.push(
         `🛑 عائد/مخاطرة لحظي غير كافٍ (R:R=${intradayRiskReward}:1) قرب الحد السعري — تم تعليق الشراء اللحظي.`
       );
     } else if (isEgxOpeningCooldown(now)) {
+      const openHour = signalEngineConfig.egxSession.openHour ?? 10;
+      const openMinute = signalEngineConfig.egxSession.openMinute ?? 0;
+      const endTotalMin = openHour * 60 + openMinute + openingCooldownMinutes;
+      const pad = (n: number): string => String(n).padStart(2, '0');
+      const openLabel = `${pad(openHour)}:${pad(openMinute)}`;
+      const endLabel = `${pad(Math.floor(endTotalMin / 60))}:${pad(endTotalMin % 60)}`;
       intradaySignal = 'NEUTRAL';
       intradayReasons.push(
-        '⏳ فترة تذبذب الافتتاح (10:00-10:30 القاهرة) — انتظار استقرار السعر قبل فتح صفقات لحظية.'
+        `⏳ فترة تذبذب الافتتاح (${openLabel}-${endLabel} القاهرة) — انتظار استقرار السعر قبل فتح صفقات لحظية.`
       );
     } else if (isEgxLateSessionCutoff(now)) {
       intradaySignal = 'NEUTRAL';

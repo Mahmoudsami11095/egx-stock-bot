@@ -805,9 +805,9 @@ async function runTests(): Promise<void> {
 
   // 25. Intraday 15m/60m multi-timeframe + pace-adjusted morning RVOL + EGX daily cap
   await test('25. Intraday engine amplifies morning RVOL, uses 15m/60m indicators, and caps targets within EGX ±9.5% band', () => {
-    const morning1030 = new Date('2026-12-27T08:30:00Z'); // 10:30 Cairo (30/270 = 0.111 -> floor 0.12)
-    const progress = getEgxSessionProgress(morning1030);
-    assert.ok(progress >= 0.12 && progress <= 0.15, `Expected morning progress ~0.12, got ${progress}`);
+    const morning1045 = new Date('2026-12-27T08:45:00Z'); // 10:45 Cairo (45/270 = 0.167, right after 45m cooldown)
+    const progress = getEgxSessionProgress(morning1045);
+    assert.ok(progress >= 0.15 && progress <= 0.18, `Expected morning progress ~0.167, got ${progress}`);
 
     const res = computeIntradayRecommendation({
       quote: makeQuote({ currentPrice: 100, previousClose: 99, dayHigh: 101, dayLow: 98.5, changePercent: 1.0 }),
@@ -826,7 +826,7 @@ async function runTests(): Promise<void> {
       sectorLiquidityScore: 55,
       activeVetoes: [],
       mainSignalScore: 45,
-      now: morning1030,
+      now: morning1045,
     });
 
     assert.ok(res.intradayRvol > 2.0, `Expected pace-adjusted RVOL > 2.0, got ${res.intradayRvol}`);
@@ -1099,10 +1099,10 @@ async function runTests(): Promise<void> {
       intradaySignal: 'BUY',
       intradayEntry: 100,
       intradayTarget: 103,
-      intradayStopLoss: 98.5,
-      intradayTp1: 102,
-      intradayTp2: 103,
-      intradayTp3: 104,
+      intradayStopLoss: 98.0,
+      intradayTp1: 103,
+      intradayTp2: 104,
+      intradayTp3: 105,
       intradayReasons: ['test'],
       activeVetoes: [],
       positionSizePercent: 5,
@@ -1263,12 +1263,12 @@ async function runTests(): Promise<void> {
     assert.ok(weakVol.intradayReasons.some((r) => r.includes('سيولة شرائية لحظية')));
   });
 
-  // 36. Penny-stock block, low-ADV block & 1.5%-2.5% stop band
-  await test('36. Intraday engine blocks penny stocks (<2 EGP) and low ADV (<2M EGP) and enforces 1.5%-2.5% stops', () => {
+  // 36. Penny-stock block, low-ADV block & 1.8%-3.0% stop band
+  await test('36. Intraday engine blocks low-price stocks (<3 EGP) and low ADV (<2M EGP) and enforces 1.8%-3.0% stops', () => {
     const mid = new Date('2026-12-27T09:30:00Z');
     const penny = computeIntradayRecommendation({
-      quote: makeQuote({ currentPrice: 0.81, previousClose: 0.80, dayHigh: 0.82, dayLow: 0.80, changePercent: 1.25, avgVolume: 10_000_000 }),
-      indicators: makeIndicators({ rsi15m: 62, macd15m: 0.01, macdSignal15m: 0.005, ema20_15m: 0.80, ema20_60m: 0.79, vwap: 0.80, volumeRatio: 0.7 }),
+      quote: makeQuote({ currentPrice: 2.21, previousClose: 2.18, dayHigh: 2.23, dayLow: 2.18, changePercent: 1.38, avgVolume: 10_000_000 }),
+      indicators: makeIndicators({ rsi15m: 62, macd15m: 0.02, macdSignal15m: 0.01, ema20_15m: 2.19, ema20_60m: 2.17, vwap: 2.19, atr: 0.05, volumeRatio: 0.7 }),
       marketRegime: 'BULLISH',
       sectorLiquidityScore: 55,
       activeVetoes: [],
@@ -1276,7 +1276,7 @@ async function runTests(): Promise<void> {
       now: mid,
     });
     assert.strictEqual(penny.intradaySignal, 'NEUTRAL');
-    assert.ok(penny.intradayReasons.some((r) => r.includes('2.00 ج.م')));
+    assert.ok(penny.intradayReasons.some((r) => r.includes('3.00 ج.م')));
 
     const lowAdv = computeIntradayRecommendation({
       quote: makeQuote({ currentPrice: 10, previousClose: 9.85, dayHigh: 10.1, dayLow: 9.8, changePercent: 1.5, avgVolume: 50_000 }), // ADV = 500k
@@ -1301,7 +1301,7 @@ async function runTests(): Promise<void> {
     });
     assert.ok(clean.intradaySignal === 'BUY' || clean.intradaySignal === 'STRONG_BUY');
     const slPct = ((100 - clean.intradayStopLoss) / 100) * 100;
-    assert.ok(slPct >= 1.49 && slPct <= 2.51, `Expected SL distance in 1.5%-2.5%, got ${slPct.toFixed(2)}%`);
+    assert.ok(slPct >= 1.79 && slPct <= 3.01, `Expected SL distance in 1.8%-3.0%, got ${slPct.toFixed(2)}%`);
   });
 
   // 37. Same-day post-SL re-entry ban
@@ -1350,8 +1350,71 @@ async function runTests(): Promise<void> {
     assert.deepStrictEqual(openSyms, ['COMI'], 'AMER must be banned for the rest of the day after SL hit; COMI allowed');
   });
 
-  // 38. Session-end EOD auto-close disabled: open trades carry over until TP/SL
-  await test('38. IntradayTracker keeps open trades across session end and next day when autoCloseAtSessionEnd is false', async () => {
+  // 38. Session-end EOD auto-close: enabled by default for INTRADAY only; overrideable to false
+  await test('38. IntradayTracker auto-closes INTRADAY at EOD by default while keeping SWING/WEEKLY open, and honors autoCloseAtSessionEnd=false override', async () => {
+    const tmpEod = path.join(os.tmpdir(), `egx_test_eod_on_${Date.now()}.json`);
+    fs.writeFileSync(
+      tmpEod,
+      JSON.stringify([
+        {
+          id: 'INTRADAY_SVCE_1',
+          symbol: 'SVCE',
+          strategy: 'INTRADAY',
+          recommendationType: 'BUY',
+          entryPrice: 8.8,
+          targetPrice: 9.2,
+          stopLossPrice: 8.55,
+          initialStopLossPrice: 8.55,
+          entryTime: '2026-12-27T11:15:00Z',
+          status: 'OPEN',
+        },
+        {
+          id: 'SWING_EFID_1',
+          symbol: 'EFID',
+          strategy: 'SWING',
+          recommendationType: 'BUY',
+          entryPrice: 22.0,
+          targetPrice: 26.0,
+          stopLossPrice: 21.0,
+          initialStopLossPrice: 21.0,
+          entryTime: '2026-12-27T11:15:00Z',
+          status: 'OPEN',
+        },
+        {
+          id: 'WEEKLY_ETEL_1',
+          symbol: 'ETEL',
+          strategy: 'WEEKLY',
+          recommendationType: 'BUY',
+          entryPrice: 140.0,
+          targetPrice: 165.0,
+          stopLossPrice: 130.0,
+          initialStopLossPrice: 130.0,
+          entryTime: '2026-12-27T11:15:00Z',
+          status: 'OPEN',
+        },
+      ]),
+      'utf-8'
+    );
+    const eodTracker = new IntradayTrackerService(tmpEod);
+    const noopBot: any = { broadcastRawMessage: async () => {} };
+    const mk = (sym: string, price: number): any => ({
+      quote: makeQuote({ symbol: sym, currentPrice: price, avgVolume: 1_000_000 }),
+      intradaySignal: 'NEUTRAL',
+      activeVetoes: [],
+      positionSizePercent: 5,
+    });
+
+    // After session close on same day (15:00 Cairo) — INTRADAY closes as CLOSED_EOD; SWING & WEEKLY stay OPEN
+    const afterClose = new Date('2026-12-27T13:00:00Z');
+    await eodTracker.trackAndCheck([mk('SVCE', 8.9), mk('EFID', 22.5), mk('ETEL', 142.0)], noopBot, afterClose);
+    assert.strictEqual(eodTracker.getOpenTrades('INTRADAY').length, 0, 'INTRADAY must auto-close at EOD by default');
+    assert.strictEqual(eodTracker.getClosedTrades('INTRADAY')[0]?.status, 'CLOSED_EOD');
+    assert.strictEqual(eodTracker.getClosedTrades('INTRADAY')[0]?.closePrice, 8.9);
+    assert.strictEqual(eodTracker.getOpenTrades('SWING').length, 1, 'SWING must never auto-close at EOD');
+    assert.strictEqual(eodTracker.getOpenTrades('WEEKLY').length, 1, 'WEEKLY must never auto-close at EOD');
+    fs.unlinkSync(tmpEod);
+
+    // Explicit override: autoCloseAtSessionEnd = false keeps prior-day INTRADAY trade open until TP/SL
     const tmpFile = path.join(os.tmpdir(), `egx_test_no_eod_${Date.now()}.json`);
     fs.writeFileSync(
       tmpFile,
@@ -1359,6 +1422,7 @@ async function runTests(): Promise<void> {
         {
           id: 'SVCE_1',
           symbol: 'SVCE',
+          strategy: 'INTRADAY',
           recommendationType: 'BUY',
           entryPrice: 8.8,
           targetPrice: 9.05,
@@ -1370,40 +1434,23 @@ async function runTests(): Promise<void> {
       ]),
       'utf-8'
     );
-    const tracker = new IntradayTrackerService(tmpFile);
-    const noopBot: any = { broadcastRawMessage: async () => {} };
-    const mk = (price: number): any => ({
-      quote: makeQuote({ symbol: 'SVCE', currentPrice: price, avgVolume: 1_000_000 }),
-      intradaySignal: 'NEUTRAL',
-      activeVetoes: [],
-      positionSizePercent: 5,
-    });
+    const tracker = new IntradayTrackerService(tmpFile, { autoCloseAtSessionEnd: false });
+    await tracker.trackAndCheck([mk('SVCE', 8.78)], noopBot, afterClose);
+    assert.strictEqual(tracker.getOpenTrades().length, 1, 'Trade must remain OPEN after session close when override is false');
 
-    // After session close on same day (15:00 Cairo)
-    const afterClose = new Date('2026-12-27T13:00:00Z');
-    await tracker.trackAndCheck([mk(8.78)], noopBot, afterClose);
-    assert.strictEqual(tracker.getOpenTrades().length, 1, 'Trade must remain OPEN after session close');
-    assert.strictEqual(tracker.getClosedTrades().length, 0, 'No trade should close at session end');
-
-    // Direct closeEndOfDayTrades call without force must be a no-op
     const priceMap = new Map([['SVCE', { price: 8.78, nameAr: 'SVCE' }]]);
     const eodClosed = await tracker.closeEndOfDayTrades(priceMap, noopBot, afterClose);
     assert.strictEqual(eodClosed, 0, 'closeEndOfDayTrades must return 0 when disabled');
-    assert.strictEqual(tracker.getOpenTrades().length, 1, 'Trade must still be OPEN after direct EOD call');
 
-    // Next trading day (2026-12-28 10:30 Cairo) — prior-day trade must stay OPEN
     const nextDay = new Date('2026-12-28T08:30:00Z');
-    await tracker.trackAndCheck([mk(8.9)], noopBot, nextDay);
+    await tracker.trackAndCheck([mk('SVCE', 8.9)], noopBot, nextDay);
     assert.strictEqual(tracker.getOpenTrades().length, 1, 'Prior-day trade must carry over OPEN into next session');
-    assert.strictEqual(tracker.getClosedTrades().length, 0, 'Prior-day trade must not auto-close on next session');
 
-    // Target hit next day closes trade cleanly as CLOSED_TARGET_HIT
     const nextDayTp = new Date('2026-12-28T08:35:00Z');
-    await tracker.trackAndCheck([mk(9.1)], noopBot, nextDayTp);
+    await tracker.trackAndCheck([mk('SVCE', 9.1)], noopBot, nextDayTp);
     const closed = tracker.getClosedTrades();
     fs.unlinkSync(tmpFile);
     assert.strictEqual(tracker.getOpenTrades().length, 0, 'Trade must close once TP is hit');
-    assert.strictEqual(closed.length, 1, 'Exactly one closed trade expected');
     assert.strictEqual(closed[0].status, 'CLOSED_TARGET_HIT', 'Carryover trade must close as CLOSED_TARGET_HIT on TP');
   });
 
@@ -1473,24 +1520,24 @@ async function runTests(): Promise<void> {
     assert.ok(html.includes('<b>') && html.includes('<code>'), 'Formatting tags must remain intact');
   });
 
-  // 41. Multi-strategy automated tracking (SWING, WEEKLY, INTRADAY) with full 100% close at TP1 or SL
-  await test('41. Tracker opens SWING, WEEKLY, and INTRADAY independently, tags NON_COMPLIANT without blocking, and closes 100% at TP1/SL', async () => {
+  // 41. Multi-strategy automated tracking (SWING staged TP1/TP2, WEEKLY & INTRADAY full close at TP1)
+  await test('41. Tracker opens SWING, WEEKLY, and INTRADAY independently when cap allows, tags NON_COMPLIANT, partials SWING at TP1, and closes WEEKLY/INTRADAY at TP1', async () => {
     const tmpFile = path.join(os.tmpdir(), `egx_test_multistrat_${Date.now()}.json`);
-    const tracker = new IntradayTrackerService(tmpFile);
+    const tracker = new IntradayTrackerService(tmpFile, { maxConcurrentStrategiesPerSymbol: 3 });
     const msgs: string[] = [];
     const mockBot: any = { broadcastRawMessage: async (m: string) => { msgs.push(m); } };
     const midTime = new Date('2026-12-28T09:30:00Z'); // 11:30 Cairo Monday
 
-    // 1) Verify full 100% close at TP1 (not staged 50/50) for default tracker
+    // 1) Verify full 100% close at TP1 for INTRADAY
     const efidIntraday: any = {
       quote: makeQuote({ symbol: 'SVCE', currentPrice: 100, avgVolume: 2_000_000 }),
       shariaTier: 'COMPLIANT',
       intradaySignal: 'BUY',
       intradayScore: 2.5,
       intradayEntry: 100,
-      intradayTarget: 104, // TP2
-      intradayTp1: 102,
-      intradayTp2: 104,
+      intradayTarget: 103,
+      intradayTp1: 103,
+      intradayTp2: 105,
       intradayStopLoss: 98,
       intradayReasons: ['orb'],
       activeVetoes: [],
@@ -1499,13 +1546,13 @@ async function runTests(): Promise<void> {
     await tracker.trackAndCheck([efidIntraday], mockBot, midTime);
     assert.strictEqual(tracker.getOpenTrades('INTRADAY').length, 1);
 
-    await tracker.checkTradeClosures([{ symbol: 'SVCE', price: 102 }], mockBot);
+    await tracker.checkTradeClosures([{ symbol: 'SVCE', price: 103 }], mockBot);
     assert.strictEqual(tracker.getOpenTrades('INTRADAY').length, 0, 'INTRADAY must close 100% at TP1');
     const svceClosed = tracker.getClosedTrades('INTRADAY')[0];
     assert.strictEqual(svceClosed.status, 'CLOSED_TARGET_HIT');
-    assert.strictEqual(svceClosed.pnlPercentage, 2.0);
+    assert.strictEqual(svceClosed.pnlPercentage, 3.0);
 
-    // 2) Verify SWING & WEEKLY open independently on same symbol (EFID) AND NON_COMPLIANT is allowed with explicit tag
+    // 2) Verify SWING & WEEKLY open independently on same symbol (EFID) when cap=3 AND NON_COMPLIANT is tagged
     const efidMulti: any = {
       quote: makeQuote({ symbol: 'EFID', currentPrice: 22, avgVolume: 1_000_000 }),
       shariaTier: 'COMPLIANT',
@@ -1549,27 +1596,37 @@ async function runTests(): Promise<void> {
     assert.strictEqual(comiSwing.isHalal, false);
     assert.ok(msgs.some((m) => m.includes('غير متوافق شرعياً')), 'Telegram open alert must display Non-Halal tag');
 
-    // Hit SWING TP1 (25) — closes SWING only; WEEKLY (TP1=26) remains OPEN
+    // Hit SWING TP1 (25) — takes 50% partial exit, raises SL to breakeven, keeps SWING open toward TP2 (30)
     await tracker.checkTradeClosures([{ symbol: 'EFID', price: 25 }], mockBot);
-    assert.strictEqual(tracker.getOpenTrades('SWING').filter((t) => t.symbol === 'EFID').length, 0, 'EFID SWING must close at its TP1 (25)');
+    const efidSwingAfterTp1 = tracker.getOpenTrades('SWING').find((t) => t.symbol === 'EFID');
+    assert.ok(efidSwingAfterTp1, 'EFID SWING must remain OPEN after TP1 partial exit');
+    assert.strictEqual(efidSwingAfterTp1!.tp1Hit, true);
+    assert.strictEqual(efidSwingAfterTp1!.targetPrice, 30);
+    assert.ok(efidSwingAfterTp1!.stopLossPrice >= 22.06, `Expected SWING breakeven stop >= 22.06, got ${efidSwingAfterTp1!.stopLossPrice}`);
     assert.strictEqual(tracker.getOpenTrades('WEEKLY').filter((t) => t.symbol === 'EFID').length, 1, 'EFID WEEKLY must stay OPEN until TP1 (26)');
 
-    // Hit WEEKLY TP1 (26) — closes WEEKLY as CLOSED_TARGET_HIT
+    // Hit WEEKLY TP1 (26) — closes WEEKLY 100% as CLOSED_TARGET_HIT; SWING stays open toward TP2 (30)
     await tracker.checkTradeClosures([{ symbol: 'EFID', price: 26 }], mockBot);
     assert.strictEqual(tracker.getOpenTrades('WEEKLY').filter((t) => t.symbol === 'EFID').length, 0, 'EFID WEEKLY must close at its TP1 (26)');
+    assert.strictEqual(tracker.getOpenTrades('SWING').filter((t) => t.symbol === 'EFID').length, 1, 'EFID SWING must stay OPEN until TP2 (30)');
+
+    // Hit SWING TP2 (30) — closes remaining 50% with blended PnL = 0.5*(3/22) + 0.5*(8/22) = 25.00%
+    await tracker.checkTradeClosures([{ symbol: 'EFID', price: 30 }], mockBot);
+    assert.strictEqual(tracker.getOpenTrades('SWING').filter((t) => t.symbol === 'EFID').length, 0, 'EFID SWING must close at TP2 (30)');
     assert.strictEqual(tracker.getClosedTrades('SWING')[0].status, 'CLOSED_TARGET_HIT');
+    assert.strictEqual(tracker.getClosedTrades('SWING')[0].pnlPercentage, 25);
     assert.strictEqual(tracker.getClosedTrades('WEEKLY')[0].status, 'CLOSED_TARGET_HIT');
 
     fs.unlinkSync(tmpFile);
   });
 
   // 42. Forensic intraday accuracy guards (AJWA / SCEM / SVCE post-mortem)
-  await test('42. Intraday guards enforce 30m cooldown, stale-quote block, pure technical HTF, RSI15m/MA resistance, breadth Risk-Off, and ATR guards', () => {
-    const t1020 = new Date('2026-12-28T08:20:00Z'); // 10:20 Cairo (inside 30m cooldown)
-    const t1030 = new Date('2026-12-28T08:30:00Z'); // 10:30 Cairo (cooldown ended)
+  await test('42. Intraday guards enforce 45m cooldown, stale-quote block, pure technical HTF, RSI15m/MA resistance, breadth Risk-Off, and ATR guards', () => {
+    const t1040 = new Date('2026-12-28T08:40:00Z'); // 10:40 Cairo (inside 45m cooldown)
+    const t1045 = new Date('2026-12-28T08:45:00Z'); // 10:45 Cairo (cooldown ended)
     const mid = new Date('2026-12-28T09:30:00Z');   // 11:30 Cairo
-    assert.strictEqual(isEgxOpeningCooldown(t1020), true, '10:20 Cairo must be inside 30m cooldown');
-    assert.strictEqual(isEgxOpeningCooldown(t1030), false, '10:30 Cairo must exit 30m cooldown');
+    assert.strictEqual(isEgxOpeningCooldown(t1040), true, '10:40 Cairo must be inside 45m cooldown');
+    assert.strictEqual(isEgxOpeningCooldown(t1045), false, '10:45 Cairo must exit 45m cooldown');
 
     // Stale zero-range quote inside early session
     const staleQuote = computeIntradayRecommendation({
@@ -1580,7 +1637,7 @@ async function runTests(): Promise<void> {
       activeVetoes: [],
       mainSignalScore: 35,
       trendStructureScore: 30,
-      now: t1030,
+      now: t1045,
     });
     assert.strictEqual(staleQuote.intradaySignal, 'NEUTRAL');
     assert.ok(staleQuote.intradayReasons.some((r) => r.includes('نطاق صفري')));
@@ -1658,10 +1715,10 @@ async function runTests(): Promise<void> {
     assert.strictEqual(distSector.intradaySignal, 'NEUTRAL');
     assert.ok(distSector.intradayReasons.some((r) => r.includes('تصريف واتساع ضعيف')));
 
-    // Extreme daily ATR% (> 4.2%) blocked
+    // Extreme daily ATR% (> 3.2%) blocked
     const extremeAtr = computeIntradayRecommendation({
       quote: makeQuote({ currentPrice: 100, previousClose: 98.5, dayHigh: 100.8, dayLow: 98.5, changePercent: 1.5, avgVolume: 500_000 }),
-      indicators: makeIndicators({ rsi: 55, rsi15m: 62, macd15m: 0.2, macdSignal15m: 0.1, ema20: 97, ema50: 93, sma200: 84, ema20_15m: 99.4, ema20_60m: 98.8, vwap: 99, volumeRatio: 0.7, atr: 5.0 }),
+      indicators: makeIndicators({ rsi: 55, rsi15m: 62, macd15m: 0.2, macdSignal15m: 0.1, ema20: 97, ema50: 93, sma200: 84, ema20_15m: 99.4, ema20_60m: 98.8, vwap: 99, volumeRatio: 0.7, atr: 3.6 }),
       marketRegime: 'NEUTRAL',
       sectorLiquidityScore: 55,
       activeVetoes: [],
@@ -1672,10 +1729,10 @@ async function runTests(): Promise<void> {
     assert.strictEqual(extremeAtr.intradaySignal, 'NEUTRAL');
     assert.ok(extremeAtr.intradayReasons.some((r) => r.includes('تذبذب يومي مرتفع')));
 
-    // Daily ATR-aware stop widens stop to >= 0.5 * ATR (3.6 * 0.5 = 1.8%)
+    // Daily ATR-aware stop widens stop to >= 0.85 * ATR (3.0 * 0.85 = 2.55%)
     const volStop = computeIntradayRecommendation({
       quote: makeQuote({ currentPrice: 100, previousClose: 98.5, dayHigh: 100.8, dayLow: 98.5, changePercent: 1.5, avgVolume: 500_000 }),
-      indicators: makeIndicators({ rsi: 55, rsi15m: 62, macd15m: 0.2, macdSignal15m: 0.1, ema20: 97, ema50: 93, sma200: 84, ema20_15m: 99.4, ema20_60m: 98.8, vwap: 99, volumeRatio: 0.7, atr: 3.6, atr15m: 0.4 }),
+      indicators: makeIndicators({ rsi: 55, rsi15m: 62, macd15m: 0.2, macdSignal15m: 0.1, ema20: 97, ema50: 93, sma200: 84, ema20_15m: 99.4, ema20_60m: 98.8, vwap: 99, volumeRatio: 0.7, atr: 3.0, atr15m: 0.4 }),
       marketRegime: 'BULLISH',
       sectorLiquidityScore: 55,
       activeVetoes: [],
@@ -1684,7 +1741,7 @@ async function runTests(): Promise<void> {
       now: mid,
     });
     const slPct = ((100 - volStop.intradayStopLoss) / 100) * 100;
-    assert.ok(slPct >= 1.79 && slPct <= 2.51, `Expected daily ATR-aware stop >= 1.8%, got ${slPct.toFixed(2)}%`);
+    assert.ok(slPct >= 2.54 && slPct <= 3.01, `Expected daily ATR-aware stop >= 2.55%, got ${slPct.toFixed(2)}%`);
   });
 
   // 43. Telegram templates display accurate Halal / Non-Halal tags without hiding stocks
@@ -1857,10 +1914,176 @@ async function runTests(): Promise<void> {
     assert.strictEqual(domtEnriched.provenance, 'TradingView TTM');
   });
 
+  // 45. Live post-mortem enhancements: SWING R:R gate + breakeven trail, Intraday guards, cross-strategy cap, Halal toggle
+  await test('45. Post-mortem enhancements enforce SWING TP1 R:R + staged exit, Intraday 10:40/2.21/3.9% blocks, per-symbol cap, and halalOnly toggle', async () => {
+    const mid = new Date('2026-12-28T09:30:00Z'); // 11:30 Cairo
+    const t1040 = new Date('2026-12-28T08:40:00Z'); // 10:40 Cairo (blocked by 45m cooldown)
+    const noopMsgs: string[] = [];
+    const mockBot: any = { broadcastRawMessage: async (m: string) => { noopMsgs.push(m); } };
+
+    // 45a. SWING < 1.2R TP1 (EFID-like 0.82R) is rejected; >= 1.2R opens and protects remaining 50% at breakeven after TP1
+    const tmpSwing = path.join(os.tmpdir(), `egx_test_p45_swing_${Date.now()}.json`);
+    const swingTracker = new IntradayTrackerService(tmpSwing);
+    const lowRrSwing: any = {
+      quote: makeQuote({ symbol: 'EFID', currentPrice: 22.07, avgVolume: 1_000_000 }),
+      shariaTier: 'COMPLIANT',
+      signalType: 'BUY',
+      signalScore: 55,
+      reasons: ['low rr'],
+      suggestedTarget: { target1: 22.8, target2: 26.0 }, // +0.73 vs -0.89 risk = 0.82R
+      suggestedStopLoss: 21.18,
+      activeVetoes: [],
+      positionSizePercent: 8,
+    };
+    await swingTracker.trackAndCheck([lowRrSwing], mockBot, mid);
+    assert.strictEqual(swingTracker.getOpenTrades('SWING').length, 0, 'SWING with 0.82R TP1 must be rejected (< 1.2R)');
+
+    const goodRrSwing: any = {
+      quote: makeQuote({ symbol: 'ETEL', currentPrice: 100, avgVolume: 1_000_000 }),
+      shariaTier: 'MARGINAL',
+      shariaInfo: { isHalal: true, tier: 'MARGINAL', statusText: '🟡 متوافق حدي', haramRevenuePercent: 2, debtRatioPercent: 25 },
+      signalType: 'BUY',
+      signalScore: 60,
+      reasons: ['good rr'],
+      suggestedTarget: { target1: 106, target2: 112 }, // +6 vs -4 = 1.5R
+      suggestedStopLoss: 96,
+      activeVetoes: [],
+      positionSizePercent: 8,
+    };
+    await swingTracker.trackAndCheck([goodRrSwing], mockBot, mid);
+    assert.strictEqual(swingTracker.getOpenTrades('SWING').length, 1);
+    assert.ok(noopMsgs.some((m) => m.includes('جني 50%')), 'SWING open alert should describe staged 50% TP1 exit');
+
+    // Hit TP1 (106) -> SL moves to breakeven (100.3), target becomes TP2 (112)
+    await swingTracker.checkTradeClosures([{ symbol: 'ETEL', price: 106 }], mockBot);
+    const etelAfterTp1 = swingTracker.getOpenTrades('SWING')[0];
+    assert.strictEqual(etelAfterTp1.tp1Hit, true);
+    assert.strictEqual(etelAfterTp1.stopLossPrice, 100.3);
+    assert.strictEqual(etelAfterTp1.targetPrice, 112);
+
+    // Pull back to breakeven stop (100.3) -> blended PnL = 0.5*(+6%) + 0.5*(+0.3%) = +3.15%
+    await swingTracker.checkTradeClosures([{ symbol: 'ETEL', price: 100.3 }], mockBot);
+    const etelClosed = swingTracker.getClosedTrades('SWING')[0];
+    assert.strictEqual(etelClosed.status, 'CLOSED_STOP_LOSS_HIT');
+    assert.strictEqual(etelClosed.pnlPercentage, 3.15);
+    assert.ok(noopMsgs.some((m) => m.includes('وقف التعادل بعد تحقيق TP1')), 'Protected exit should send breakeven Telegram alert');
+    fs.unlinkSync(tmpSwing);
+
+    // 45b. INTRADAY blocks 10:40 Cairo, 2.21 EGP, and 3.9% daily ATR
+    const blocked1040 = computeIntradayRecommendation({
+      quote: makeQuote({ currentPrice: 100, previousClose: 98.5, dayHigh: 100.8, dayLow: 98.5, changePercent: 1.5, avgVolume: 500_000 }),
+      indicators: makeIndicators({ rsi: 55, rsi15m: 62, macd15m: 0.2, macdSignal15m: 0.1, ema20: 97, ema50: 93, sma200: 84, ema20_15m: 99.4, ema20_60m: 98.8, vwap: 99, volumeRatio: 0.7, atr: 2.0 }),
+      marketRegime: 'BULLISH',
+      sectorLiquidityScore: 55,
+      activeVetoes: [],
+      mainSignalScore: 45,
+      trendStructureScore: 30,
+      now: t1040,
+    });
+    assert.strictEqual(blocked1040.intradaySignal, 'NEUTRAL');
+    assert.ok(blocked1040.intradayReasons.some((r) => r.includes('10:00-10:45')), `Expected dynamic 10:00-10:45 cooldown message, got ${blocked1040.intradayReasons.join(' | ')}`);
+
+    const blockedMpco = computeIntradayRecommendation({
+      quote: makeQuote({ currentPrice: 2.21, previousClose: 2.18, dayHigh: 2.23, dayLow: 2.18, changePercent: 1.4, avgVolume: 5_000_000 }),
+      indicators: makeIndicators({ rsi: 55, rsi15m: 62, macd15m: 0.02, macdSignal15m: 0.01, ema20: 2.15, ema50: 2.05, sma200: 1.9, ema20_15m: 2.19, ema20_60m: 2.17, vwap: 2.19, volumeRatio: 0.7, atr: 0.05 }),
+      marketRegime: 'BULLISH',
+      sectorLiquidityScore: 55,
+      activeVetoes: [],
+      mainSignalScore: 45,
+      trendStructureScore: 30,
+      now: mid,
+    });
+    assert.strictEqual(blockedMpco.intradaySignal, 'NEUTRAL');
+
+    const blockedAtr39 = computeIntradayRecommendation({
+      quote: makeQuote({ currentPrice: 100, previousClose: 98.5, dayHigh: 100.8, dayLow: 98.5, changePercent: 1.5, avgVolume: 500_000 }),
+      indicators: makeIndicators({ rsi: 55, rsi15m: 62, macd15m: 0.2, macdSignal15m: 0.1, ema20: 97, ema50: 93, sma200: 84, ema20_15m: 99.4, ema20_60m: 98.8, vwap: 99, volumeRatio: 0.7, atr: 3.9 }),
+      marketRegime: 'BULLISH',
+      sectorLiquidityScore: 55,
+      activeVetoes: [],
+      mainSignalScore: 40,
+      trendStructureScore: 30,
+      now: mid,
+    });
+    assert.strictEqual(blockedAtr39.intradaySignal, 'NEUTRAL');
+    assert.ok(blockedAtr39.intradayReasons.some((r) => r.includes('3.2%')));
+
+    // 45c. Default maxConcurrentStrategiesPerSymbol=1 blocks duplicate across strategies and prioritizes SWING over INTRADAY
+    const tmpCap = path.join(os.tmpdir(), `egx_test_p45_cap_${Date.now()}.json`);
+    const capTracker = new IntradayTrackerService(tmpCap);
+    const sameStockAll3: any = {
+      quote: makeQuote({ symbol: 'KABO', currentPrice: 10, avgVolume: 2_000_000 }),
+      shariaTier: 'COMPLIANT',
+      signalType: 'BUY',
+      signalScore: 50,
+      reasons: ['swing'],
+      suggestedTarget: { target1: 11, target2: 12 },
+      suggestedStopLoss: 9.5,
+      weeklyRec: {
+        signal: 'BUY',
+        score: 55,
+        action: 'شراء أسبوعي',
+        badge: 'شراء',
+        horizonLabel: '1 - 4 أسابيع',
+        entryZone: { min: 9.8, max: 10.2 },
+        target1: 12,
+        target2: 14,
+        stopLoss: 9.0,
+        riskRewardRatio: 2,
+        reasons: ['weekly'],
+        activeVetoes: [],
+      },
+      intradaySignal: 'BUY',
+      intradayScore: 2.5,
+      intradayEntry: 10,
+      intradayTarget: 10.4,
+      intradayTp1: 10.4,
+      intradayTp2: 10.6,
+      intradayStopLoss: 9.8,
+      intradayReasons: ['intra'],
+      activeVetoes: [],
+      positionSizePercent: 8,
+    };
+    await capTracker.trackAndCheck([sameStockAll3], mockBot, mid);
+    const capOpen = capTracker.getOpenTrades();
+    assert.strictEqual(capOpen.length, 1, 'Default per-symbol cap (1) must open only one strategy for KABO');
+    assert.strictEqual(capOpen[0].strategy, 'SWING', 'SWING must take priority over WEEKLY and INTRADAY');
+    fs.unlinkSync(tmpCap);
+
+    // 45d. halalOnlyAutoTrades=true blocks NON_COMPLIANT while allowing COMPLIANT and MARGINAL
+    const tmpHalal = path.join(os.tmpdir(), `egx_test_p45_halal_${Date.now()}.json`);
+    const halalTracker = new IntradayTrackerService(tmpHalal, { halalOnlyAutoTrades: true });
+    const mkSwing = (sym: string, tier: 'COMPLIANT' | 'MARGINAL' | 'NON_COMPLIANT', isHalal: boolean, sectorKey: string): any => ({
+      quote: makeQuote({ symbol: sym, currentPrice: 20, avgVolume: 1_000_000 }),
+      shariaTier: tier,
+      shariaInfo: { isHalal, tier, statusText: tier, haramRevenuePercent: 0, debtRatioPercent: 0 },
+      signalType: 'BUY',
+      signalScore: 55,
+      reasons: ['test'],
+      suggestedTarget: { target1: 22, target2: 24 },
+      suggestedStopLoss: 19,
+      activeVetoes: [],
+      positionSizePercent: 8,
+      sectorContext: { sectorKey, rotationPhase: 'MARKUP', rotationScore: 70, breadthAboveEma50Percent: 60, liquiditySharePercent: 10, avgVolumeSurge: 1.4, inflowRank: 1, totalSectors: 10 },
+    });
+    await halalTracker.trackAndCheck(
+      [
+        mkSwing('EFID', 'COMPLIANT', true, 'Food & Beverage'),
+        mkSwing('ETEL', 'MARGINAL', true, 'Telecom'),
+        mkSwing('MHOT', 'NON_COMPLIANT', false, 'Tourism'),
+      ],
+      mockBot,
+      mid
+    );
+    const halalOpenSyms = halalTracker.getOpenTrades().map((t) => t.symbol).sort();
+    assert.deepStrictEqual(halalOpenSyms, ['EFID', 'ETEL'], 'halalOnlyAutoTrades must block NON_COMPLIANT and allow COMPLIANT & MARGINAL');
+    fs.unlinkSync(tmpHalal);
+  });
+
   if (prevVercel === undefined) delete process.env.VERCEL;
   else process.env.VERCEL = prevVercel;
 
-  console.log(`\n🎉 All ${passed}/44 Signal Engine unit tests passed!`);
+  console.log(`\n🎉 All ${passed}/45 Signal Engine unit tests passed!`);
 }
 
 runTests().catch((err) => {
