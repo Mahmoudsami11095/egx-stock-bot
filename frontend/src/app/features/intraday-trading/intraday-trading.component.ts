@@ -683,7 +683,11 @@ export class IntradayTradingComponent {
     const f = this.tradeStrategyFilter();
     const list = this.apiService.closedTrades();
     const filtered = f === 'ALL' ? list : list.filter((t) => this.getTradeStrategy(t) === f);
-    return [...filtered].reverse();
+    return [...filtered].sort((a, b) => {
+      const ta = new Date(a.closeTime || a.entryTime || 0).getTime();
+      const tb = new Date(b.closeTime || b.entryTime || 0).getTime();
+      return tb - ta;
+    });
   });
 
   getTradeStrategy(trade: IntradayTrade): TradeStrategy {
