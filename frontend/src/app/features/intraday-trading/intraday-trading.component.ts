@@ -861,8 +861,13 @@ export class IntradayTradingComponent {
 
   getLivePnlForOpenTrade(trade: any): number {
     const livePrice = this.getLivePriceForSymbol(trade.symbol);
-    if (!livePrice) return 0;
-    return Number((((livePrice - trade.entryPrice) / trade.entryPrice) * 100).toFixed(2));
+    if (!livePrice || !trade?.entryPrice) return 0;
+    const leg2 = ((livePrice - trade.entryPrice) / trade.entryPrice) * 100;
+    if (trade.tp1Hit && trade.tp1HitPrice) {
+      const leg1 = ((trade.tp1HitPrice - trade.entryPrice) / trade.entryPrice) * 100;
+      return Number((0.5 * leg1 + 0.5 * leg2).toFixed(2));
+    }
+    return Number(leg2.toFixed(2));
   }
 
   getProgressBarPercentage(trade: any): number {
